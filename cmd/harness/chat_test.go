@@ -12,7 +12,7 @@ import (
 
 func TestAskRejectsEmptyQuestion(t *testing.T) {
 	stream := &fakeModelStream{chunks: []string{"Hello"}}
-	handler := newChatHandler(stream, func(string, any) {})
+	handler := newChatService(stream, func(string, any) {})
 	if err := handler.Ask("   "); err == nil {
 		t.Fatal("expected empty question to be rejected")
 	}
@@ -20,7 +20,7 @@ func TestAskRejectsEmptyQuestion(t *testing.T) {
 
 func TestAskStreamsFakeAnswer(t *testing.T) {
 	var chunks []string
-	handler := newChatHandler(&fakeModelStream{chunks: []string{"Hel", "lo"}}, func(name string, data any) {
+	handler := newChatService(&fakeModelStream{chunks: []string{"Hel", "lo"}}, func(name string, data any) {
 		if name != eventAnswerChunk {
 			return
 		}
@@ -79,7 +79,7 @@ func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 
 	var chunks []string
 	client := newOpenAIStream(server.URL+"/v1", "test-model", "test-key")
-	handler := newChatHandler(client, func(name string, data any) {
+	handler := newChatService(client, func(name string, data any) {
 		if name != eventAnswerChunk {
 			return
 		}
