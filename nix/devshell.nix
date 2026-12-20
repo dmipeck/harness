@@ -45,6 +45,7 @@
           pkgs.pkg-config
           pkgs.gtk4
           pkgs.webkitgtk_6_0
+          pkgs.gh
         ];
       };
     };
