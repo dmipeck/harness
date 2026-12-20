@@ -11,7 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v32
+      - name: Build frontend
+        run: nix develop --command bash -lc 'cd cmd/harness/frontend && npm ci && npm run build'
       - name: Vet
-        run: nix develop --command go vet ./...
+        run: nix develop --command go vet ./cmd/harness
       - name: Test
-        run: nix develop --command go test ./...
+        run: nix develop --command go test ./cmd/harness

@@ -7,7 +7,7 @@ import (
 func runApp(cfg appConfig) error {
 	app := application.New(application.Options{
 		Name:        "Harness",
-		Description: "A htmx-driven desktop demo on Wails v3",
+		Description: "A Wails chat window",
 		Assets: application.AssetOptions{
 			Handler: newHandler(),
 		},

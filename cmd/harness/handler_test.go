@@ -3,27 +3,32 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-func TestGreetingEndpoint(t *testing.T) {
+func TestGreetingEndpointIsGone(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/greeting", nil)
 	rec := httptest.NewRecorder()
 	newHandler().ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
-		t.Errorf("Content-Type = %q, want text/html", ct)
-	}
-	if got, want := rec.Body.String(), "<p>hello world</p>"; got != want {
-		t.Errorf("body = %q, want %q", got, want)
+	if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "hello world") {
+		t.Fatalf("GET /greeting still serves the Greeting fragment")
 	}
 }
 
-func TestIndexWiresButtonToGreeting(t *testing.T) {
+func TestVendoredHtmxIsGone(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/htmx.min.js", nil)
+	rec := httptest.NewRecorder()
+	newHandler().ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "htmx") {
+		t.Fatal("vendored htmx is still served")
+	}
+}
+
+func TestIndexServesChatShellAssets(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	newHandler().ServeHTTP(rec, req)
@@ -32,22 +37,36 @@ func TestIndexWiresButtonToGreeting(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`hx-get="/greeting"`, `id="greeting"`, "htmx.min.js"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("index.html missing %q", want)
+	for _, gone := range []string{`hx-get="/greeting"`, `id="greeting"`, "htmx.min.js", "Show greeting"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("index still contains Greeting UI %q", gone)
 		}
 	}
-}
-
-func TestVendoredHtmxIsServed(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/htmx.min.js", nil)
-	rec := httptest.NewRecorder()
-	newHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	if !strings.Contains(body, `id="app"`) {
+		t.Fatal(`index missing Vue mount point id="app"`)
 	}
-	if !strings.Contains(rec.Body.String(), "htmx") {
-		t.Error("htmx.min.js body does not look like htmx")
+
+	script := regexp.MustCompile(`src="(/assets/[^"]+\.js)"`)
+	match := script.FindStringSubmatch(body)
+	if match == nil {
+		t.Fatal("index does not load a built JavaScript bundle")
+	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, match[1], nil)
+	jsRec := httptest.NewRecorder()
+	newHandler().ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK {
+		t.Fatalf("bundle %s status = %d, want %d", match[1], jsRec.Code, http.StatusOK)
+	}
+	bundle := jsRec.Body.String()
+	for _, gone := range []string{"Show greeting", "htmx.min.js", `hx-get="/greeting"`} {
+		if strings.Contains(bundle, gone) {
+			t.Errorf("frontend bundle still contains Greeting UI %q", gone)
+		}
+	}
+	for _, want := range []string{"question", "Send"} {
+		if !strings.Contains(bundle, want) {
+			t.Errorf("frontend bundle missing chat shell text %q", want)
+		}
 	}
 }
