@@ -22,6 +22,15 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.Height != defaultWindowHeight {
 		t.Errorf("height = %d, want %d", cfg.Height, defaultWindowHeight)
 	}
+	if cfg.ModelBaseURL != defaultModelBaseURL {
+		t.Errorf("model base URL = %q, want %q", cfg.ModelBaseURL, defaultModelBaseURL)
+	}
+	if cfg.Model != defaultModelName {
+		t.Errorf("model = %q, want %q", cfg.Model, defaultModelName)
+	}
+	if cfg.APIKey != "" {
+		t.Errorf("API key = %q, want empty", cfg.APIKey)
+	}
 }
 
 func TestLoadConfigFromFile(t *testing.T) {
@@ -78,6 +87,58 @@ func TestLoadConfigFlagOverridesEnv(t *testing.T) {
 	}
 	if cfg.Height != defaultWindowHeight {
 		t.Errorf("height = %d, want %d", cfg.Height, defaultWindowHeight)
+	}
+}
+
+func TestLoadConfigModelFromFile(t *testing.T) {
+	path := writeConfig(t, "model:\n  base_url: http://127.0.0.1:8080/v1\n  name: local-model\n  api_key: file-key\n")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModelBaseURL != "http://127.0.0.1:8080/v1" {
+		t.Errorf("model base URL = %q, want http://127.0.0.1:8080/v1", cfg.ModelBaseURL)
+	}
+	if cfg.Model != "local-model" {
+		t.Errorf("model = %q, want local-model", cfg.Model)
+	}
+	if cfg.APIKey != "file-key" {
+		t.Errorf("API key = %q, want file-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigModelEnvOverridesFile(t *testing.T) {
+	path := writeConfig(t, "model:\n  base_url: http://127.0.0.1:8080/v1\n  name: from-file\n  api_key: file-key\n")
+	t.Setenv("HARNESS_MODEL_BASE_URL", "http://127.0.0.1:9090/v1")
+	t.Setenv("HARNESS_MODEL_NAME", "from-env")
+	t.Setenv("HARNESS_MODEL_API_KEY", "env-key")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModelBaseURL != "http://127.0.0.1:9090/v1" {
+		t.Errorf("model base URL = %q, want http://127.0.0.1:9090/v1", cfg.ModelBaseURL)
+	}
+	if cfg.Model != "from-env" {
+		t.Errorf("model = %q, want from-env", cfg.Model)
+	}
+	if cfg.APIKey != "env-key" {
+		t.Errorf("API key = %q, want env-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigAPIKeyFromEnv(t *testing.T) {
+	path := writeConfig(t, "model:\n  base_url: http://127.0.0.1:8080/v1\n  name: local-model\n")
+	t.Setenv("HARNESS_MODEL_API_KEY", "env-only-key")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKey != "env-only-key" {
+		t.Errorf("API key = %q, want env-only-key", cfg.APIKey)
 	}
 }
 

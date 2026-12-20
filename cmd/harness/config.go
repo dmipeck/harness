@@ -16,17 +16,25 @@ const (
 	keyWindowTitle  = "window.title"
 	keyWindowWidth  = "window.width"
 	keyWindowHeight = "window.height"
+	keyModelBaseURL = "model.base_url"
+	keyModelName    = "model.name"
+	keyModelAPIKey  = "model.api_key"
 
 	defaultWindowTitle  = "Harness"
 	defaultWindowWidth  = 800
 	defaultWindowHeight = 600
+	defaultModelBaseURL = "https://api.openai.com/v1"
+	defaultModelName    = "gpt-4o-mini"
 )
 
-// appConfig is the native window configuration passed into the app.
+// appConfig is the native configuration passed into the app.
 type appConfig struct {
-	Title  string
-	Width  int
-	Height int
+	Title        string
+	Width        int
+	Height       int
+	ModelBaseURL string
+	Model        string
+	APIKey       string
 }
 
 func loadConfig(cmd *cobra.Command) (appConfig, error) {
@@ -36,8 +44,10 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	v.SetDefault(keyWindowTitle, defaultWindowTitle)
 	v.SetDefault(keyWindowWidth, defaultWindowWidth)
 	v.SetDefault(keyWindowHeight, defaultWindowHeight)
+	v.SetDefault(keyModelBaseURL, defaultModelBaseURL)
+	v.SetDefault(keyModelName, defaultModelName)
 
-	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight} {
+	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey} {
 		if err := v.BindEnv(key); err != nil {
 			return appConfig{}, err
 		}
@@ -61,9 +71,12 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 
 	cfg := appConfig{
-		Title:  v.GetString(keyWindowTitle),
-		Width:  v.GetInt(keyWindowWidth),
-		Height: v.GetInt(keyWindowHeight),
+		Title:        v.GetString(keyWindowTitle),
+		Width:        v.GetInt(keyWindowWidth),
+		Height:       v.GetInt(keyWindowHeight),
+		ModelBaseURL: strings.TrimRight(v.GetString(keyModelBaseURL), "/"),
+		Model:        v.GetString(keyModelName),
+		APIKey:       v.GetString(keyModelAPIKey),
 	}
 	if cfg.Title == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyWindowTitle)
@@ -73,6 +86,12 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 	if cfg.Height <= 0 {
 		return appConfig{}, fmt.Errorf("%s must be positive", keyWindowHeight)
+	}
+	if cfg.ModelBaseURL == "" {
+		return appConfig{}, fmt.Errorf("%s must not be empty", keyModelBaseURL)
+	}
+	if cfg.Model == "" {
+		return appConfig{}, fmt.Errorf("%s must not be empty", keyModelName)
 	}
 	return cfg, nil
 }
