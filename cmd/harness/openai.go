@@ -27,13 +27,18 @@ func newOpenAIStream(baseURL, model, apiKey string) *openAIStream {
 	}
 }
 
-func (s *openAIStream) Stream(ctx context.Context, question string, onChunk func(string) error) error {
+func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
+	payloadMessages := make([]map[string]string, 0, len(messages))
+	for _, message := range messages {
+		payloadMessages = append(payloadMessages, map[string]string{
+			"role":    message.Role,
+			"content": message.Content,
+		})
+	}
 	payload, err := json.Marshal(map[string]any{
-		"model":  s.model,
-		"stream": true,
-		"messages": []map[string]string{
-			{"role": "user", "content": question},
-		},
+		"model":    s.model,
+		"stream":   true,
+		"messages": payloadMessages,
 	})
 	if err != nil {
 		return err

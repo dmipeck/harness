@@ -12,9 +12,15 @@ const (
 	eventProviderError = "chat:provider-error"
 )
 
+// chatMessage is one provider message built from this window's transcript.
+type chatMessage struct {
+	Role    string
+	Content string
+}
+
 // modelStream is the provider boundary the chat handler reads answer text from.
 type modelStream interface {
-	Stream(ctx context.Context, question string, onChunk func(string) error) error
+	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error
 }
 
 // chatTurn is one question and the answer text kept for this window.
@@ -38,14 +44,17 @@ func newChatService(stream modelStream, emit func(name string, data any)) *ChatS
 }
 
 // Ask streams the answer for one question through emit.
+// A later question includes earlier questions and answers from this window.
 // A provider failure emits chat:provider-error and keeps earlier turns.
 func (s *ChatService) Ask(question string) error {
 	if strings.TrimSpace(question) == "" {
 		return errors.New("question must not be empty")
 	}
+	messages := transcriptMessages(s.transcript)
+	messages = append(messages, chatMessage{Role: "user", Content: question})
 	s.transcript = append(s.transcript, chatTurn{Question: question})
 	index := len(s.transcript) - 1
-	err := s.stream.Stream(context.Background(), question, func(chunk string) error {
+	err := s.stream.Stream(context.Background(), messages, func(chunk string) error {
 		s.transcript[index].Answer += chunk
 		s.emit(eventAnswerChunk, chunk)
 		return nil
@@ -56,4 +65,18 @@ func (s *ChatService) Ask(question string) error {
 	}
 	s.emit(eventAnswerDone, nil)
 	return nil
+}
+
+func transcriptMessages(turns []chatTurn) []chatMessage {
+	messages := make([]chatMessage, 0, len(turns)*2)
+	for _, turn := range turns {
+		if turn.Answer == "" {
+			continue
+		}
+		messages = append(messages,
+			chatMessage{Role: "user", Content: turn.Question},
+			chatMessage{Role: "assistant", Content: turn.Answer},
+		)
+	}
+	return messages
 }
