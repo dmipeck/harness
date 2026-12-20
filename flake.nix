@@ -1,5 +1,5 @@
 {
-  description = "Harness — a Wails v3 desktop app with an htmx frontend";
+  description = "Harness — a Wails v3 chat window with a Vue frontend";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
