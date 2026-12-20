@@ -84,6 +84,22 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 	if got := strings.Join(chunks, ""); got != "Six" {
 		t.Fatalf("retry answer = %q, want Six", got)
 	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	retry := stream.requests[2]
+	if len(retry) != 3 {
+		t.Fatalf("retry provider request messages = %d, want 3: %#v", len(retry), retry)
+	}
+	if retry[0].Role != "user" || retry[0].Content != "What is two plus two?" {
+		t.Errorf("earlier question after failure = %#v, want user %q", retry[0], "What is two plus two?")
+	}
+	if retry[1].Role != "assistant" || retry[1].Content != "Four" {
+		t.Errorf("earlier answer after failure = %#v, want assistant %q", retry[1], "Four")
+	}
+	if retry[2].Role != "user" || retry[2].Content != "What is two plus four?" {
+		t.Errorf("retry question = %#v, want user %q", retry[2], "What is two plus four?")
+	}
 	if len(handler.transcript) < 1 || handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
 		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
 	}
@@ -111,6 +127,35 @@ func TestAskStreamsFakeAnswer(t *testing.T) {
 	}
 	if got := strings.Join(chunks, ""); got != "Hello" {
 		t.Fatalf("streamed answer = %q, want Hello", got)
+	}
+}
+
+func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
+	stream := &fakeModelStream{chunks: []string{"Hello"}}
+	handler := newChatService(stream, func(string, any) {})
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	stream.chunks = []string{"Four"}
+	if err := handler.Ask("And three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	second := stream.requests[1]
+	if len(second) != 3 {
+		t.Fatalf("second provider request messages = %d, want 3: %#v", len(second), second)
+	}
+	if second[0].Role != "user" || second[0].Content != "What is two plus two?" {
+		t.Errorf("earlier question = %#v, want user %q", second[0], "What is two plus two?")
+	}
+	if second[1].Role != "assistant" || second[1].Content != "Hello" {
+		t.Errorf("earlier answer = %#v, want assistant %q", second[1], "Hello")
+	}
+	if second[2].Role != "user" || second[2].Content != "And three plus three?" {
+		t.Errorf("later question = %#v, want user %q", second[2], "And three plus three?")
 	}
 }
 
@@ -180,11 +225,71 @@ func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 	}
 }
 
-type fakeModelStream struct {
-	chunks []string
+func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
+	var requests [][]struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		requests = append(requests, req.Messages)
+		answer := "Hello"
+		if len(requests) == 2 {
+			answer = "Four"
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+answer+"\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.Ask("And three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	second := requests[1]
+	if len(second) != 3 {
+		t.Fatalf("second provider request messages = %d, want 3: %#v", len(second), second)
+	}
+	if second[0].Role != "user" || second[0].Content != "What is two plus two?" {
+		t.Errorf("earlier question = %#v, want user %q", second[0], "What is two plus two?")
+	}
+	if second[1].Role != "assistant" || second[1].Content != "Hello" {
+		t.Errorf("earlier answer = %#v, want assistant %q", second[1], "Hello")
+	}
+	if second[2].Role != "user" || second[2].Content != "And three plus three?" {
+		t.Errorf("later question = %#v, want user %q", second[2], "And three plus three?")
+	}
 }
 
-func (f *fakeModelStream) Stream(_ context.Context, _ string, onChunk func(string) error) error {
+type fakeModelStream struct {
+	chunks   []string
+	requests [][]chatMessage
+}
+
+func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+	copied := append([]chatMessage(nil), messages...)
+	f.requests = append(f.requests, copied)
 	for _, chunk := range f.chunks {
 		if err := onChunk(chunk); err != nil {
 			return err
@@ -199,11 +304,14 @@ type fakeStreamStep struct {
 }
 
 type sequencedModelStream struct {
-	steps []fakeStreamStep
-	next  int
+	steps    []fakeStreamStep
+	next     int
+	requests [][]chatMessage
 }
 
-func (s *sequencedModelStream) Stream(_ context.Context, _ string, onChunk func(string) error) error {
+func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+	copied := append([]chatMessage(nil), messages...)
+	s.requests = append(s.requests, copied)
 	if s.next >= len(s.steps) {
 		return errors.New("unexpected extra provider call")
 	}
