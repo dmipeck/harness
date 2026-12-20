@@ -1,0 +1,7 @@
+{
+  "$schema": "https://www.cursor.com/schemas/environment.schema.json",
+  "name": "harness",
+  "baseInstall": "bash .cursor/install-base.sh",
+  "install": "bash .cursor/install.sh",
+  "start": "bash .cursor/start.sh"
+}
