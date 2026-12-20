@@ -87,19 +87,11 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 	if len(stream.requests) != 3 {
 		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
 	}
-	retry := stream.requests[2]
-	if len(retry) != 3 {
-		t.Fatalf("retry provider request messages = %d, want 3: %#v", len(retry), retry)
-	}
-	if retry[0].Role != "user" || retry[0].Content != "What is two plus two?" {
-		t.Errorf("earlier question after failure = %#v, want user %q", retry[0], "What is two plus two?")
-	}
-	if retry[1].Role != "assistant" || retry[1].Content != "Four" {
-		t.Errorf("earlier answer after failure = %#v, want assistant %q", retry[1], "Four")
-	}
-	if retry[2].Role != "user" || retry[2].Content != "What is two plus four?" {
-		t.Errorf("retry question = %#v, want user %q", retry[2], "What is two plus four?")
-	}
+	assertTurnMessages(t, stream.requests[2],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is two plus four?"},
+	)
 	if len(handler.transcript) < 1 || handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
 		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
 	}
@@ -141,19 +133,11 @@ func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
 	if len(stream.requests) != 3 {
 		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
 	}
-	next := stream.requests[2]
-	if len(next) != 3 {
-		t.Fatalf("next provider request messages = %d, want 3: %#v", len(next), next)
-	}
-	if next[0].Role != "user" || next[0].Content != "What is two plus two?" {
-		t.Errorf("earlier finished question = %#v, want user %q", next[0], "What is two plus two?")
-	}
-	if next[1].Role != "assistant" || next[1].Content != "Four" {
-		t.Errorf("earlier finished answer = %#v, want assistant %q", next[1], "Four")
-	}
-	if next[2].Role != "user" || next[2].Content != "What is four plus four?" {
-		t.Errorf("next question = %#v, want user %q", next[2], "What is four plus four?")
-	}
+	assertTurnMessages(t, stream.requests[2],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is four plus four?"},
+	)
 }
 
 func TestAskStreamsFakeAnswer(t *testing.T) {
@@ -191,19 +175,11 @@ func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
 	if len(stream.requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
-	second := stream.requests[1]
-	if len(second) != 3 {
-		t.Fatalf("second provider request messages = %d, want 3: %#v", len(second), second)
-	}
-	if second[0].Role != "user" || second[0].Content != "What is two plus two?" {
-		t.Errorf("earlier question = %#v, want user %q", second[0], "What is two plus two?")
-	}
-	if second[1].Role != "assistant" || second[1].Content != "Hello" {
-		t.Errorf("earlier answer = %#v, want assistant %q", second[1], "Hello")
-	}
-	if second[2].Role != "user" || second[2].Content != "And three plus three?" {
-		t.Errorf("later question = %#v, want user %q", second[2], "And three plus three?")
-	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Hello"},
+		chatMessage{Role: "user", Content: "And three plus three?"},
+	)
 }
 
 func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
@@ -214,33 +190,13 @@ func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 			t.Errorf("path = %q, want /v1/chat/completions", r.URL.Path)
 		}
 		gotAuth = r.Header.Get("Authorization")
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read body: %v", err)
-			return
-		}
-		var req struct {
-			Model    string `json:"model"`
-			Stream   bool   `json:"stream"`
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		req := decodeOpenAIChatRequest(t, r)
 		gotModel = req.Model
 		gotStream = req.Stream
 		if len(req.Messages) > 0 {
 			gotQuestion = req.Messages[len(req.Messages)-1].Content
 		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		writeOpenAISSE(w, "Hel", "lo")
 	}))
 	t.Cleanup(server.Close)
 
@@ -273,34 +229,15 @@ func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 }
 
 func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
-	var requests [][]struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	}
+	var requests [][]openAIChatMessage
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read body: %v", err)
-			return
-		}
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		req := decodeOpenAIChatRequest(t, r)
 		requests = append(requests, req.Messages)
 		answer := "Hello"
 		if len(requests) == 2 {
 			answer = "Four"
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+answer+"\"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		writeOpenAISSE(w, answer)
 	}))
 	t.Cleanup(server.Close)
 
@@ -314,18 +251,63 @@ func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(requests))
 	}
-	second := requests[1]
-	if len(second) != 3 {
-		t.Fatalf("second provider request messages = %d, want 3: %#v", len(second), second)
+	assertTurnMessages(t, chatMessagesFromOpenAI(requests[1]),
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Hello"},
+		chatMessage{Role: "user", Content: "And three plus three?"},
+	)
+}
+
+type openAIChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openAIChatRequest struct {
+	Model    string              `json:"model"`
+	Stream   bool                `json:"stream"`
+	Messages []openAIChatMessage `json:"messages"`
+}
+
+func decodeOpenAIChatRequest(t *testing.T, r *http.Request) openAIChatRequest {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read body: %v", err)
+		return openAIChatRequest{}
 	}
-	if second[0].Role != "user" || second[0].Content != "What is two plus two?" {
-		t.Errorf("earlier question = %#v, want user %q", second[0], "What is two plus two?")
+	var req openAIChatRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Errorf("decode request: %v", err)
 	}
-	if second[1].Role != "assistant" || second[1].Content != "Hello" {
-		t.Errorf("earlier answer = %#v, want assistant %q", second[1], "Hello")
+	return req
+}
+
+func writeOpenAISSE(w http.ResponseWriter, chunks ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, chunk := range chunks {
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+chunk+"\"}}]}\n\n")
 	}
-	if second[2].Role != "user" || second[2].Content != "And three plus three?" {
-		t.Errorf("later question = %#v, want user %q", second[2], "And three plus three?")
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func chatMessagesFromOpenAI(messages []openAIChatMessage) []chatMessage {
+	out := make([]chatMessage, len(messages))
+	for i, message := range messages {
+		out[i] = chatMessage{Role: message.Role, Content: message.Content}
+	}
+	return out
+}
+
+func assertTurnMessages(t *testing.T, got []chatMessage, want ...chatMessage) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("provider request messages = %d, want %d: %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].Role != want[i].Role || got[i].Content != want[i].Content {
+			t.Errorf("message %d = %#v, want %s %q", i, got[i], want[i].Role, want[i].Content)
+		}
 	}
 }
 
