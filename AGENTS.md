@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues and specs live in Linear. Pull requests and code stay on GitHub. See `docs/agents/issue-tracker.md`.
+Issues and specs live in the Linear project **harness** (`P-ME-1`) on team **ME**. Pull requests and code stay on GitHub. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
