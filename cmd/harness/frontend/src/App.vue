@@ -12,9 +12,11 @@ type Turn = {
 const question = ref('')
 const turns = ref<Turn[]>([])
 const streaming = ref(false)
+const error = ref('')
 const canSend = computed(() => question.value.trim() !== '' && !streaming.value)
 
 let stopChunk: (() => void) | undefined
+let stopError: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
@@ -24,10 +26,16 @@ onMounted(() => {
       current.answer += chunk
     }
   })
+  stopError = Events.On('chat:provider-error', (event) => {
+    error.value = typeof event.data === 'string' && event.data !== ''
+      ? event.data
+      : 'The answer did not arrive.'
+  })
 })
 
 onUnmounted(() => {
   stopChunk?.()
+  stopError?.()
 })
 
 async function sendQuestion() {
@@ -37,9 +45,16 @@ async function sendQuestion() {
   const text = question.value.trim()
   turns.value.push({ question: text, answer: '' })
   question.value = ''
+  error.value = ''
   streaming.value = true
   try {
     await Call.ByName('main.ChatService.Ask', text)
+  } catch (err) {
+    if (error.value === '') {
+      error.value = err instanceof Error && err.message !== ''
+        ? err.message
+        : 'The answer did not arrive.'
+    }
   } finally {
     streaming.value = false
   }
@@ -71,6 +86,14 @@ async function sendQuestion() {
           {{ turn.answer }}
         </p>
       </div>
+      <p
+        v-if="error"
+        class="whitespace-pre-wrap text-destructive"
+        data-chat-error
+        role="alert"
+      >
+        {{ error }}
+      </p>
     </div>
     <form
       class="border-t border-border p-4"
