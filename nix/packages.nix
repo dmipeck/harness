@@ -7,7 +7,8 @@
         pname = "harness";
         version = "0.1.0";
         src = ./..;
-        vendorHash = "sha256-7MUD3K6i0+0TGSVeGT7dND1J2HthXkL06Q++PHCtXE0=";
+        vendorHash = "sha256-HyCjKbzrTC+kCMkmXvwhNWWaiBIz8CAvQiYGVa363o0=";
+        subPackages = [ "cmd/harness" ];
 
         nativeBuildInputs = [
           pkgs.pkg-config

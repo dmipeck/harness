@@ -1,12 +1,10 @@
 package main
 
 import (
-	"log"
-
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-func main() {
+func runApp(cfg appConfig) error {
 	app := application.New(application.Options{
 		Name:        "Harness",
 		Description: "A htmx-driven desktop demo on Wails v3",
@@ -15,12 +13,10 @@ func main() {
 		},
 	})
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:  "Harness",
-		Width:  800,
-		Height: 600,
+		Title:  cfg.Title,
+		Width:  cfg.Width,
+		Height: cfg.Height,
 		URL:    "/",
 	})
-	if err := app.Run(); err != nil {
-		log.Fatal(err)
-	}
+	return app.Run()
 }
