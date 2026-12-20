@@ -16,13 +16,13 @@ type modelStream interface {
 	Stream(ctx context.Context, question string, onChunk func(string) error) error
 }
 
-// ChatService is the Wails-bound chat handler. Tests construct it with a fake model stream.
+// ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
 type ChatService struct {
 	stream modelStream
 	emit   func(name string, data any)
 }
 
-func newChatHandler(stream modelStream, emit func(name string, data any)) *ChatService {
+func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
 	if emit == nil {
 		emit = func(string, any) {}
 	}
