@@ -109,6 +109,53 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 	}
 }
 
+func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{chunks: []string{"Four"}},
+			{chunks: []string{"Si", "x"}, err: errors.New("provider unavailable")},
+			{chunks: []string{"Eight"}},
+		},
+	}
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventAnswerChunk {
+			return
+		}
+		chunks = append(chunks, data.(string))
+	})
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	chunks = nil
+	if err := handler.Ask("What is three plus three?"); err == nil {
+		t.Fatal("expected mid-stream provider failure")
+	}
+	if got := strings.Join(chunks, ""); got != "Six" {
+		t.Fatalf("partial streamed answer = %q, want Six", got)
+	}
+	if err := handler.Ask("What is four plus four?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	next := stream.requests[2]
+	if len(next) != 3 {
+		t.Fatalf("next provider request messages = %d, want 3: %#v", len(next), next)
+	}
+	if next[0].Role != "user" || next[0].Content != "What is two plus two?" {
+		t.Errorf("earlier finished question = %#v, want user %q", next[0], "What is two plus two?")
+	}
+	if next[1].Role != "assistant" || next[1].Content != "Four" {
+		t.Errorf("earlier finished answer = %#v, want assistant %q", next[1], "Four")
+	}
+	if next[2].Role != "user" || next[2].Content != "What is four plus four?" {
+		t.Errorf("next question = %#v, want user %q", next[2], "What is four plus four?")
+	}
+}
+
 func TestAskStreamsFakeAnswer(t *testing.T) {
 	var chunks []string
 	handler := newChatService(&fakeModelStream{chunks: []string{"Hel", "lo"}}, func(name string, data any) {
