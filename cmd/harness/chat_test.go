@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,80 @@ func TestAskRejectsEmptyQuestion(t *testing.T) {
 	handler := newChatService(stream, func(string, any) {})
 	if err := handler.Ask("   "); err == nil {
 		t.Fatal("expected empty question to be rejected")
+	}
+}
+
+func TestAskProviderFailureKeepsEarlierTurns(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{chunks: []string{"Four"}},
+			{err: errors.New("provider unavailable")},
+		},
+	}
+	var providerError string
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventProviderError {
+			return
+		}
+		text, ok := data.(string)
+		if !ok {
+			t.Fatalf("provider error data type %T, want string", data)
+		}
+		providerError = text
+	})
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.Ask("What is three plus three?"); err == nil {
+		t.Fatal("expected provider failure")
+	}
+	if !strings.Contains(providerError, "provider unavailable") {
+		t.Fatalf("provider error event = %q, want provider unavailable", providerError)
+	}
+	if len(handler.transcript) == 0 {
+		t.Fatal("expected earlier turns to stay in the transcript")
+	}
+	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
+		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.transcript[0])
+	}
+}
+
+func TestAskSucceedsAfterProviderFailure(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{chunks: []string{"Four"}},
+			{err: errors.New("provider unavailable")},
+			{chunks: []string{"Six"}},
+		},
+	}
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventAnswerChunk {
+			return
+		}
+		chunks = append(chunks, data.(string))
+	})
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.Ask("What is three plus three?"); err == nil {
+		t.Fatal("expected provider failure")
+	}
+	chunks = nil
+	if err := handler.Ask("What is two plus four?"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(chunks, ""); got != "Six" {
+		t.Fatalf("retry answer = %q, want Six", got)
+	}
+	if len(handler.transcript) < 1 || handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
+		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
+	}
+	last := handler.transcript[len(handler.transcript)-1]
+	if last.Question != "What is two plus four?" || last.Answer != "Six" {
+		t.Fatalf("retry turn = %#v, want question and answer Six", last)
 	}
 }
 
@@ -116,4 +191,28 @@ func (f *fakeModelStream) Stream(_ context.Context, _ string, onChunk func(strin
 		}
 	}
 	return nil
+}
+
+type fakeStreamStep struct {
+	chunks []string
+	err    error
+}
+
+type sequencedModelStream struct {
+	steps []fakeStreamStep
+	next  int
+}
+
+func (s *sequencedModelStream) Stream(_ context.Context, _ string, onChunk func(string) error) error {
+	if s.next >= len(s.steps) {
+		return errors.New("unexpected extra provider call")
+	}
+	step := s.steps[s.next]
+	s.next++
+	for _, chunk := range step.chunks {
+		if err := onChunk(chunk); err != nil {
+			return err
+		}
+	}
+	return step.err
 }
