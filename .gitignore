@@ -2,3 +2,5 @@
 /.wails/
 /result
 /.direnv/
+/.env
+/.envrc

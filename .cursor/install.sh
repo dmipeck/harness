@@ -57,6 +57,8 @@ append_source() {
 append_source "${HOME}/.bashrc"
 append_source "${HOME}/.profile"
 
+# .envrc is gitignored; each environment writes it before direnv allow.
+printf '%s\n' 'use flake' >"$ROOT/.envrc"
 direnv allow "$ROOT"
 direnv exec "$ROOT" true
 
