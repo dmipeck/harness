@@ -44,7 +44,7 @@ func newChatService(stream modelStream, emit func(name string, data any)) *ChatS
 }
 
 // Ask streams the answer for one question through emit.
-// A later question includes earlier questions and answers from this window.
+// A later question includes earlier questions and finished answers from this window.
 // A provider failure emits chat:provider-error and keeps earlier turns.
 func (s *ChatService) Ask(question string) error {
 	if strings.TrimSpace(question) == "" {
@@ -54,8 +54,9 @@ func (s *ChatService) Ask(question string) error {
 	messages = append(messages, chatMessage{Role: "user", Content: question})
 	s.transcript = append(s.transcript, chatTurn{Question: question})
 	index := len(s.transcript) - 1
+	var answer strings.Builder
 	err := s.stream.Stream(context.Background(), messages, func(chunk string) error {
-		s.transcript[index].Answer += chunk
+		answer.WriteString(chunk)
 		s.emit(eventAnswerChunk, chunk)
 		return nil
 	})
@@ -63,6 +64,7 @@ func (s *ChatService) Ask(question string) error {
 		s.emit(eventProviderError, err.Error())
 		return err
 	}
+	s.transcript[index].Answer = answer.String()
 	s.emit(eventAnswerDone, nil)
 	return nil
 }
