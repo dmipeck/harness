@@ -5,7 +5,7 @@ import (
 )
 
 func runApp(cfg appConfig) error {
-	chat := newChatHandler(newOpenAIStream(cfg.ModelBaseURL, cfg.Model, cfg.APIKey), func(name string, data any) {
+	chat := newChatService(newOpenAIStream(cfg.ModelBaseURL, cfg.Model, cfg.APIKey), func(name string, data any) {
 		application.Get().Event.Emit(name, data)
 	})
 	app := application.New(application.Options{
