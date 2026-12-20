@@ -5,5 +5,6 @@ project:
   product_name: harness
   identifier: com.dmipeck.harness
   version: 0.1.0
+  package: cmd/harness
 frontend:
-  disabled: true
+  directory: cmd/harness/frontend
