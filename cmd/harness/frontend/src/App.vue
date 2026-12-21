@@ -95,9 +95,9 @@ async function sendQuestion() {
             class="space-y-2 animate-pulse motion-reduce:animate-none"
             aria-hidden="true"
           >
-            <div class="h-4 w-full rounded-md bg-muted" />
-            <div class="h-4 w-full rounded-md bg-muted" />
-            <div class="h-4 w-2/3 rounded-md bg-muted" />
+            <div class="h-4 w-full rounded-md bg-muted-foreground/25" />
+            <div class="h-4 w-full rounded-md bg-muted-foreground/25" />
+            <div class="h-4 w-2/3 rounded-md bg-muted-foreground/25" />
           </div>
         </div>
         <p
