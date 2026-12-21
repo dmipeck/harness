@@ -31,6 +31,7 @@ const error = ref('')
 const acceptingAnswer = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
+const workspace = ref('')
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
 let nextTurn = 0
@@ -72,9 +73,26 @@ function applySessionViews(info: SessionInfo, views: SessionTurnView[]) {
 }
 
 async function loadCurrentSession() {
+  workspace.value = await sessionApi.currentWorkspace()
   const { info, turns: views } = await sessionApi.currentSession()
   applySessionViews(info, views)
   await refreshSessions()
+}
+
+async function changeWorkspace(path: string) {
+  error.value = ''
+  queued.value = []
+  acceptingAnswer.value = false
+  try {
+    const { info, turns: views } = await sessionApi.setWorkspace(path)
+    workspace.value = await sessionApi.currentWorkspace()
+    applySessionViews(info, views)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Workspace could not be opened.'
+  }
 }
 
 async function createSession() {
@@ -111,6 +129,35 @@ async function switchSession(id: string) {
     error.value = err instanceof Error && err.message !== ''
       ? err.message
       : 'The Session could not be opened.'
+  }
+}
+
+async function renameSession(id: string, title: string) {
+  error.value = ''
+  try {
+    await sessionApi.renameSession(id, title)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be renamed.'
+  }
+}
+
+async function deleteSession(id: string) {
+  error.value = ''
+  queued.value = []
+  try {
+    await sessionApi.deleteSession(id)
+    if (id === activeSessionId.value) {
+      await loadCurrentSession()
+      return
+    }
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be deleted.'
   }
 }
 
@@ -380,8 +427,12 @@ function submitForm() {
       :sessions="sessions"
       :active-id="activeSessionId"
       :disabled="false"
+      :workspace="workspace"
       @create="createSession"
       @switch="switchSession"
+      @rename="renameSession"
+      @delete="deleteSession"
+      @workspace="changeWorkspace"
     />
     <div class="flex min-w-0 flex-1 flex-col">
     <div

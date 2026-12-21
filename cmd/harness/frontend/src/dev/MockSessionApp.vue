@@ -32,6 +32,7 @@ const props = defineProps<{
 const store = createMockSessionStore(props.seed)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
+const workspace = ref(store.currentWorkspace())
 const turns = ref<Turn[]>([])
 
 function refresh() {
@@ -39,6 +40,7 @@ function refresh() {
 }
 
 function loadCurrent() {
+  workspace.value = store.currentWorkspace()
   const { info, turns: views } = store.currentSession()
   activeSessionId.value = info.id
   turns.value = turnsFromSessionViews(views)
@@ -76,6 +78,24 @@ function switchSession(id: string) {
   }
 }
 
+function renameSession(id: string, title: string) {
+  store.renameSession(id, title)
+  refresh()
+}
+
+function deleteSession(id: string) {
+  store.deleteSession(id)
+  loadCurrent()
+}
+
+function changeWorkspace(path: string) {
+  const { info, turns: views } = store.setWorkspace(path)
+  workspace.value = path
+  activeSessionId.value = info.id
+  turns.value = turnsFromSessionViews(views)
+  refresh()
+}
+
 onMounted(() => {
   loadCurrent()
 })
@@ -87,8 +107,12 @@ onMounted(() => {
       :sessions="sessions"
       :active-id="activeSessionId"
       :disabled="false"
+      :workspace="workspace"
       @create="createSession"
       @switch="switchSession"
+      @rename="renameSession"
+      @delete="deleteSession"
+      @workspace="changeWorkspace"
     />
     <div class="flex min-w-0 flex-1 flex-col">
       <div

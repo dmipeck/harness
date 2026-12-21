@@ -73,17 +73,49 @@ func (s *ChatService) useSessionStore(root, workspace string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessionRoot = root
+	s.openWorkspaceLocked(workspace)
+}
+
+// CurrentWorkspace returns the Workspace path Sessions and Tools are scoped to.
+func (s *ChatService) CurrentWorkspace() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspace
+}
+
+// SetWorkspace switches the open Workspace. It opens that Workspace’s latest Session
+// (or a new empty Session if none) and leaves other Workspaces’ Sessions on disk.
+func (s *ChatService) SetWorkspace(workspace string) (SessionInfo, []SessionTurnView, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(workspace))
+	if cleaned == "" || cleaned == "." {
+		return SessionInfo{}, nil, errors.New("Workspace must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cleaned == s.workspace && s.sessionID != "" {
+		entry := s.sessions[s.sessionID]
+		return s.sessionInfoLocked(entry), entry.viewTurns(), nil
+	}
+	info := s.openWorkspaceLocked(cleaned)
+	entry := s.sessions[s.sessionID]
+	return info, entry.viewTurns(), nil
+}
+
+func (s *ChatService) openWorkspaceLocked(workspace string) SessionInfo {
 	s.workspace = workspace
 	s.sessions = map[string]*sessionEntry{}
 	s.sessionID = ""
 
-	latest, err := loadLatestSession(root, workspace)
+	if s.sessionRoot == "" {
+		return s.openNewSessionLocked()
+	}
+	latest, err := loadLatestSession(s.sessionRoot, workspace)
 	if err != nil || latest == nil {
-		s.openNewSessionLocked()
-		return
+		return s.openNewSessionLocked()
 	}
 	s.sessions[latest.ID] = latest
 	s.sessionID = latest.ID
+	return s.sessionInfoLocked(latest)
 }
 
 // CreateSession opens a new empty Session for the current Workspace. No file until a Turn finishes.
@@ -181,6 +213,72 @@ func (s *ChatService) sessionInfoLocked(entry *sessionEntry) SessionInfo {
 		Busy:           entry.askRunning,
 		PendingCommand: entry.pendingCommand,
 	}
+}
+
+// RenameSession updates the Session title shown in the panel and store metadata.
+func (s *ChatService) RenameSession(id, title string) (SessionInfo, error) {
+	if strings.TrimSpace(id) == "" {
+		return SessionInfo{}, errors.New("Session id must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, err := s.resolveSessionLocked(id)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	entry.Title = title
+	entry.UpdatedAt = time.Now().UTC()
+	if entry.Persisted && s.sessionRoot != "" {
+		if err := writeSessionMeta(s.sessionRoot, s.workspace, entry); err != nil {
+			return SessionInfo{}, err
+		}
+	}
+	return s.sessionInfoLocked(entry), nil
+}
+
+// DeleteSession permanently removes the Session JSONL. If it was open, opens a new empty Session.
+func (s *ChatService) DeleteSession(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("Session id must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, err := s.resolveSessionLocked(id)
+	if err != nil {
+		return err
+	}
+	wasOpen := id == s.sessionID
+	if entry.Persisted && s.sessionRoot != "" {
+		path := sessionPath(s.sessionRoot, s.workspace, id)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	delete(s.sessions, id)
+	if wasOpen {
+		s.openNewSessionLocked()
+	}
+	return nil
+}
+
+func (s *ChatService) resolveSessionLocked(id string) (*sessionEntry, error) {
+	if entry, ok := s.sessions[id]; ok {
+		return entry, nil
+	}
+	if s.sessionRoot == "" {
+		return nil, errors.New("Session not found")
+	}
+	loaded, err := loadSession(s.sessionRoot, s.workspace, id)
+	if err != nil {
+		return nil, err
+	}
+	if loaded == nil {
+		return nil, errors.New("Session not found")
+	}
+	s.sessions[loaded.ID] = loaded
+	return loaded, nil
 }
 
 func newSessionID() string {
@@ -298,6 +396,21 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		Question: turn.Question,
 		Answer:   turn.Answer,
 		Traces:   turn.Traces,
+	})
+}
+
+func writeSessionMeta(root, workspace string, entry *sessionEntry) error {
+	path := sessionPath(root, workspace, entry.ID)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewEncoder(f).Encode(sessionRecord{
+		V:         sessionRecordVersion,
+		Kind:      "meta",
+		Title:     entry.Title,
+		UpdatedAt: entry.UpdatedAt,
 	})
 }
 

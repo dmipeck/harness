@@ -50,4 +50,43 @@ describe('createSessionApi', () => {
     ])
     expect(call).toHaveBeenCalledWith('main.ChatService.SwitchSession', 'a')
   })
+
+  it('renames a Session and returns its updated info', async () => {
+    const call = vi.fn().mockResolvedValue({ id: 'a', title: 'Clearer title' })
+    const api = createSessionApi(call)
+    await expect(api.renameSession('a', 'Clearer title')).resolves.toEqual({
+      id: 'a',
+      title: 'Clearer title',
+      busy: false,
+      pendingCommand: undefined,
+    })
+    expect(call).toHaveBeenCalledWith('main.ChatService.RenameSession', 'a', 'Clearer title')
+  })
+
+  it('deletes a Session', async () => {
+    const call = vi.fn().mockResolvedValue(undefined)
+    const api = createSessionApi(call)
+    await expect(api.deleteSession('a')).resolves.toBeUndefined()
+    expect(call).toHaveBeenCalledWith('main.ChatService.DeleteSession', 'a')
+  })
+
+  it('reads the current Workspace', async () => {
+    const call = vi.fn().mockResolvedValue('/tmp/project')
+    const api = createSessionApi(call)
+    await expect(api.currentWorkspace()).resolves.toBe('/tmp/project')
+    expect(call).toHaveBeenCalledWith('main.ChatService.CurrentWorkspace')
+  })
+
+  it('changes Workspace and returns that Workspace’s Session', async () => {
+    const call = vi.fn().mockResolvedValue([
+      { id: 'ws-b', title: 'In B' },
+      [{ question: 'In B', answer: 'ok', traces: [] }],
+    ])
+    const api = createSessionApi(call)
+    await expect(api.setWorkspace('/tmp/b')).resolves.toEqual({
+      info: { id: 'ws-b', title: 'In B', busy: false, pendingCommand: undefined },
+      turns: [{ question: 'In B', answer: 'ok', traces: [] }],
+    })
+    expect(call).toHaveBeenCalledWith('main.ChatService.SetWorkspace', '/tmp/b')
+  })
 })

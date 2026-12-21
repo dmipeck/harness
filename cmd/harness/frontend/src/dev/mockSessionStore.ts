@@ -12,36 +12,54 @@ function newId() {
   return crypto.randomUUID().replaceAll('-', '')
 }
 
+function cloneSession(entry: StoredSession): StoredSession {
+  return {
+    id: entry.id,
+    title: entry.title,
+    busy: entry.busy,
+    pendingCommand: entry.pendingCommand,
+    turns: entry.turns.map((turn) => ({
+      question: turn.question,
+      answer: turn.answer,
+      traces: turn.traces.map((trace) => ({ ...trace })),
+    })),
+  }
+}
+
 /** In-memory Session store for Vite mock demos (mirrors ChatService Session API). */
-export function createMockSessionStore(seed?: StoredSession[]) {
-  const sessions = new Map<string, StoredSession>()
+export function createMockSessionStore(seed?: StoredSession[], initialWorkspace = '/tmp/project') {
+  const byWorkspace = new Map<string, Map<string, StoredSession>>()
+  let workspace = initialWorkspace
   let activeId = ''
 
-  for (const entry of seed ?? []) {
-    sessions.set(entry.id, {
-      id: entry.id,
-      title: entry.title,
-      busy: entry.busy,
-      pendingCommand: entry.pendingCommand,
-      turns: entry.turns.map((turn) => ({
-        question: turn.question,
-        answer: turn.answer,
-        traces: turn.traces.map((trace) => ({ ...trace })),
-      })),
-    })
+  function sessionsFor(path: string) {
+    let sessions = byWorkspace.get(path)
+    if (!sessions) {
+      sessions = new Map()
+      byWorkspace.set(path, sessions)
+    }
+    return sessions
   }
 
-  if (sessions.size === 0) {
+  const initial = sessionsFor(workspace)
+  for (const entry of seed ?? []) {
+    initial.set(entry.id, cloneSession(entry))
+  }
+
+  if (initial.size === 0) {
     const id = newId()
-    sessions.set(id, { id, title: '', turns: [] })
+    initial.set(id, { id, title: '', turns: [] })
     activeId = id
   } else {
-    activeId = [...sessions.keys()][0]
+    activeId = [...initial.keys()][0]
   }
 
   return {
+    currentWorkspace(): string {
+      return workspace
+    },
     listSessions(): SessionInfo[] {
-      return [...sessions.values()].map((session) => ({
+      return [...sessionsFor(workspace).values()].map((session) => ({
         id: session.id,
         title: session.title,
         busy: Boolean(session.busy),
@@ -51,12 +69,12 @@ export function createMockSessionStore(seed?: StoredSession[]) {
     createSession(): SessionInfo {
       const id = newId()
       const created = { id, title: '', turns: [] }
-      sessions.set(id, created)
+      sessionsFor(workspace).set(id, created)
       activeId = id
       return { id, title: '' }
     },
     currentSession(): { info: SessionInfo; turns: SessionTurnView[] } {
-      const session = sessions.get(activeId)
+      const session = sessionsFor(workspace).get(activeId)
       if (!session) {
         const created = this.createSession()
         return { info: created, turns: [] }
@@ -76,7 +94,7 @@ export function createMockSessionStore(seed?: StoredSession[]) {
       }
     },
     switchSession(id: string): SessionTurnView[] {
-      const session = sessions.get(id)
+      const session = sessionsFor(workspace).get(id)
       if (!session) {
         throw new Error('Session not found')
       }
@@ -86,6 +104,54 @@ export function createMockSessionStore(seed?: StoredSession[]) {
         answer: turn.answer,
         traces: turn.traces.map((trace) => ({ ...trace })),
       }))
+    },
+    renameSession(id: string, title: string): SessionInfo {
+      const sessions = sessionsFor(workspace)
+      const session = sessions.get(id)
+      if (!session) {
+        throw new Error('Session not found')
+      }
+      session.title = title
+      return { id: session.id, title: session.title }
+    },
+    deleteSession(id: string): void {
+      const sessions = sessionsFor(workspace)
+      if (!sessions.has(id)) {
+        throw new Error('Session not found')
+      }
+      const wasOpen = id === activeId
+      sessions.delete(id)
+      if (wasOpen) {
+        this.createSession()
+      }
+    },
+    setWorkspace(path: string): { info: SessionInfo; turns: SessionTurnView[] } {
+      const cleaned = path.trim()
+      if (cleaned === '') {
+        throw new Error('Workspace must not be empty')
+      }
+      workspace = cleaned
+      const sessions = sessionsFor(workspace)
+      const persisted = [...sessions.values()].filter((session) => session.turns.length > 0)
+      if (persisted.length === 0) {
+        const created = this.createSession()
+        return { info: created, turns: [] }
+      }
+      const latest = persisted[persisted.length - 1]
+      activeId = latest.id
+      return {
+        info: {
+          id: latest.id,
+          title: latest.title,
+          busy: Boolean(latest.busy),
+          pendingCommand: latest.pendingCommand,
+        },
+        turns: latest.turns.map((turn) => ({
+          question: turn.question,
+          answer: turn.answer,
+          traces: turn.traces.map((trace) => ({ ...trace })),
+        })),
+      }
     },
   }
 }
