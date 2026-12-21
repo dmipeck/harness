@@ -22,6 +22,14 @@ func runHostShell(command, workspace string) string {
 	return buf.String()
 }
 
+func workspaceMissing(path string) bool {
+	if path == "" {
+		return true
+	}
+	info, err := os.Stat(path)
+	return err != nil || !info.IsDir()
+}
+
 func defaultWorkspace() string {
 	dir, err := os.Getwd()
 	if err != nil {
