@@ -1207,6 +1207,38 @@ func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
 	)
 }
 
+func TestAskIncludesEarlierApprovedToolTraceOnLaterQuestion(t *testing.T) {
+	command := `printf %s earlier-output`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"The command printed earlier-output."}},
+		{chunks: []string{"It printed earlier-output."}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What did that print?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[2],
+		"Run a command",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: command,
+			result:  "earlier-output",
+		}},
+		"The command printed earlier-output.",
+		"What did that print?",
+	)
+}
+
 func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
 	var gotTools []openAITool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1484,6 +1516,49 @@ func chatMessagesFromOpenAI(messages []openAIChatMessage) []chatMessage {
 		out[i] = chatMessage{Role: message.Role, Content: message.Content}
 	}
 	return out
+}
+
+type toolTraceWant struct {
+	callID  string
+	command string
+	result  string
+}
+
+func assertToolTraceTurn(t *testing.T, got []chatMessage, question string, traces []toolTraceWant, answer, laterQuestion string) {
+	t.Helper()
+	want := []chatMessage{{Role: "user", Content: question}}
+	for _, trace := range traces {
+		want = append(want,
+			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+				ID:      trace.callID,
+				Name:    shellToolName,
+				Command: trace.command,
+			}}},
+			chatMessage{Role: "tool", Content: trace.result, ToolCallID: trace.callID},
+		)
+	}
+	want = append(want,
+		chatMessage{Role: "assistant", Content: answer},
+		chatMessage{Role: "user", Content: laterQuestion},
+	)
+	if len(got) != len(want) {
+		t.Fatalf("provider request messages = %d, want %d: %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].Role != want[i].Role || got[i].Content != want[i].Content || got[i].ToolCallID != want[i].ToolCallID {
+			t.Errorf("message %d = %#v, want %#v", i, got[i], want[i])
+			continue
+		}
+		if len(got[i].ToolCalls) != len(want[i].ToolCalls) {
+			t.Errorf("message %d tool calls = %#v, want %#v", i, got[i].ToolCalls, want[i].ToolCalls)
+			continue
+		}
+		for j := range want[i].ToolCalls {
+			if got[i].ToolCalls[j] != want[i].ToolCalls[j] {
+				t.Errorf("message %d tool call %d = %#v, want %#v", i, j, got[i].ToolCalls[j], want[i].ToolCalls[j])
+			}
+		}
+	}
 }
 
 func assertTurnMessages(t *testing.T, got []chatMessage, want ...chatMessage) {

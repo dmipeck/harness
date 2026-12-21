@@ -76,10 +76,19 @@ type modelStream interface {
 	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error)
 }
 
-// chatTurn is one question and the answer text kept for this window.
+// chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
 	Question string
 	Answer   string
+	Traces   []shellTrace
+}
+
+// shellTrace is one approved or rejected command kept with a finished turn.
+type shellTrace struct {
+	ID       string
+	Command  string
+	Approved bool
+	Output   string
 }
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
@@ -108,7 +117,7 @@ func newChatService(stream modelStream, emit func(name string, data any)) *ChatS
 }
 
 // Ask streams the answer for one question through emit.
-// A later question includes earlier questions and finished answers from this window.
+// A later question includes earlier questions, finished Tool traces, and finished answers from this window.
 // A provider failure emits chat:provider-error and keeps earlier turns.
 // An empty or whitespace-only finished answer is the same kind of failure.
 func (s *ChatService) Ask(question string) error {
@@ -183,6 +192,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 
 	var answer strings.Builder
+	var traces []shellTrace
 	var err error
 	for {
 		var outcome modelTurn
@@ -203,7 +213,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if outcome.Tool == nil {
 			break
 		}
-		result, continued, toolErr := s.awaitShell(ctx, turn, outcome.Tool)
+		trace, continued, toolErr := s.awaitShell(ctx, turn, outcome.Tool)
 		if toolErr != nil {
 			err = toolErr
 			break
@@ -211,17 +221,14 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if !continued {
 			break
 		}
-		callID := outcome.Tool.ID
-		if callID == "" {
-			callID = "call_shell"
-		}
+		traces = append(traces, trace)
 		messages = append(messages,
 			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
-				ID:      callID,
+				ID:      trace.ID,
 				Name:    shellToolName,
-				Command: outcome.Tool.Command,
+				Command: trace.Command,
 			}}},
-			chatMessage{Role: "tool", Content: result, ToolCallID: callID},
+			chatMessage{Role: "tool", Content: trace.Output, ToolCallID: trace.ID},
 		)
 	}
 
@@ -236,6 +243,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			err = errEmptyAnswer
 		} else {
 			s.transcript[index].Answer = answer.String()
+			s.transcript[index].Traces = traces
 			s.finishedTurn = turn
 		}
 	}
@@ -322,7 +330,7 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (string, bool, error) {
+func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (shellTrace, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	s.pending = pending
@@ -336,7 +344,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 		s.mu.Lock()
 		s.pending = nil
 		s.mu.Unlock()
-		return "", false, nil
+		return shellTrace{}, false, nil
 	}
 
 	s.mu.Lock()
@@ -344,7 +352,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	wasCanceled := s.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled {
-		return "", false, nil
+		return shellTrace{}, false, nil
 	}
 
 	approved := decision == decisionApprove
@@ -352,7 +360,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	if approved {
 		workspace := s.shellWorkspace()
 		if workspaceMissing(workspace) {
-			return "", false, errMissingWorkspace
+			return shellTrace{}, false, errMissingWorkspace
 		}
 		output = runHostShell(ctx, tool.Command, workspace, s.commandTimeout)
 	}
@@ -360,14 +368,23 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	wasCanceled = s.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled || ctx.Err() != nil {
-		return "", false, nil
+		return shellTrace{}, false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,
 		Approved: approved,
 		Output:   output,
 	})
-	return output, true, nil
+	callID := tool.ID
+	if callID == "" {
+		callID = "call_shell"
+	}
+	return shellTrace{
+		ID:       callID,
+		Command:  tool.Command,
+		Approved: approved,
+		Output:   output,
+	}, true, nil
 }
 
 func (s *ChatService) shellWorkspace() string {
@@ -383,10 +400,22 @@ func transcriptMessages(turns []chatTurn) []chatMessage {
 		if turn.Answer == "" {
 			continue
 		}
-		messages = append(messages,
-			chatMessage{Role: "user", Content: turn.Question},
-			chatMessage{Role: "assistant", Content: turn.Answer},
-		)
+		messages = append(messages, chatMessage{Role: "user", Content: turn.Question})
+		for _, trace := range turn.Traces {
+			callID := trace.ID
+			if callID == "" {
+				callID = "call_shell"
+			}
+			messages = append(messages,
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					ID:      callID,
+					Name:    shellToolName,
+					Command: trace.Command,
+				}}},
+				chatMessage{Role: "tool", Content: trace.Output, ToolCallID: callID},
+			)
+		}
+		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer})
 	}
 	return messages
 }
