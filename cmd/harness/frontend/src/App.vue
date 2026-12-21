@@ -207,6 +207,10 @@ async function cancelAnswer() {
     if (canceled) {
       acceptingAnswer.value = false
       canceledThisTurn = true
+      const current = turns.value[turns.value.length - 1]
+      if (current) {
+        current.pendingCommand = ''
+      }
     }
   } catch {
     // Cancel is silent: a finished or already-stopped turn stays usable.
