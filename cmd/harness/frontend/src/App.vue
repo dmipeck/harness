@@ -14,6 +14,7 @@ const turns = ref<Turn[]>([])
 const streaming = ref(false)
 const error = ref('')
 const canSend = computed(() => question.value.trim() !== '' && !streaming.value)
+const acceptingAnswer = ref(false)
 
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === ''
@@ -24,6 +25,9 @@ let stopError: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
+    if (!acceptingAnswer.value) {
+      return
+    }
     const chunk = typeof event.data === 'string' ? event.data : ''
     const current = turns.value[turns.value.length - 1]
     if (current) {
@@ -51,6 +55,7 @@ async function sendQuestion() {
   question.value = ''
   error.value = ''
   streaming.value = true
+  acceptingAnswer.value = true
   try {
     await Call.ByName('main.ChatService.Ask', text)
   } catch (err) {
@@ -60,8 +65,29 @@ async function sendQuestion() {
         : 'The answer did not arrive.'
     }
   } finally {
+    acceptingAnswer.value = false
     streaming.value = false
   }
+}
+
+async function cancelAnswer() {
+  if (!streaming.value) {
+    return
+  }
+  acceptingAnswer.value = false
+  try {
+    await Call.ByName('main.ChatService.Cancel')
+  } catch {
+    // Cancel is silent: a finished or already-stopped turn stays usable.
+  }
+}
+
+function submitForm() {
+  if (streaming.value) {
+    void cancelAnswer()
+    return
+  }
+  void sendQuestion()
 }
 </script>
 
@@ -119,7 +145,7 @@ async function sendQuestion() {
     </div>
     <form
       class="border-t border-border p-4"
-      @submit.prevent="sendQuestion"
+      @submit.prevent="submitForm"
     >
       <label class="sr-only" for="question">Question</label>
       <div class="flex items-end gap-2">
@@ -131,8 +157,8 @@ async function sendQuestion() {
           autocomplete="off"
           :disabled="streaming"
         />
-        <Button type="submit" :disabled="!canSend">
-          Send
+        <Button type="submit" :disabled="streaming ? false : !canSend">
+          {{ streaming ? 'Cancel' : 'Send' }}
         </Button>
       </div>
     </form>
