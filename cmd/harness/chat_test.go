@@ -828,6 +828,105 @@ func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
 	)
 }
 
+func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
+	var gotTools []openAITool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		gotTools = req.Tools
+		writeOpenAISSE(w, "Hello")
+	}))
+	t.Cleanup(server.Close)
+
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotTools) != 1 {
+		t.Fatalf("tools = %#v, want one shell tool", gotTools)
+	}
+	if gotTools[0].Type != "function" || gotTools[0].Function.Name != "shell" {
+		t.Fatalf("tool = %#v, want function shell", gotTools[0])
+	}
+	if _, ok := gotTools[0].Function.Parameters.Properties["command"]; !ok {
+		t.Fatalf("shell parameters = %#v, want command string", gotTools[0].Function.Parameters)
+	}
+}
+
+func TestOpenAIStreamedToolCallAssemblesCommandAndReturnsResult(t *testing.T) {
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			writeOpenAIToolCallSSE(w, "call_1", `{"comm`, `and":"printf %s assembled"}`)
+			return
+		}
+		writeOpenAISSE(w, "done")
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan string, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, data any) {
+		if name != eventShellRequest {
+			return
+		}
+		pending <- data.(shellRequestEvent).Command
+	})
+	done := startAsk(handler, "Print the assembled command")
+	var command string
+	select {
+	case command = <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+	if command != "printf %s assembled" {
+		t.Fatalf("assembled command = %q, want printf %%s assembled", command)
+	}
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	got := openAIToolResult(t, requests[1].Messages)
+	if got != "assembled" {
+		t.Fatalf("follow-up tool result = %q, want assembled", got)
+	}
+}
+
+func TestOpenAIFollowUpCarriesRejection(t *testing.T) {
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			writeOpenAIToolCallSSE(w, "call_reject", `{"command":"printf %s nope"}`)
+			return
+		}
+		writeOpenAISSE(w, "skipped")
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan struct{}, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	done := startAsk(handler, "Do not run that")
+	waitForShellRequest(t, pending)
+	handler.Reject()
+	waitForAsk(t, done)
+
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	got := openAIToolResult(t, requests[1].Messages)
+	if got != shellRejected {
+		t.Fatalf("follow-up tool result = %q, want %q", got, shellRejected)
+	}
+}
+
 func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 	var gotAuth, gotModel, gotQuestion string
 	var gotStream bool
@@ -905,14 +1004,38 @@ func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
 }
 
 type openAIChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string              `json:"role"`
+	Content    string              `json:"content"`
+	ToolCallID string              `json:"tool_call_id"`
+	ToolCalls  []openAIToolCallMsg `json:"tool_calls"`
+}
+
+type openAIToolCallMsg struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type openAITool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name       string `json:"name"`
+		Parameters struct {
+			Type       string                    `json:"type"`
+			Properties map[string]map[string]any `json:"properties"`
+			Required   []string                  `json:"required"`
+		} `json:"parameters"`
+	} `json:"function"`
 }
 
 type openAIChatRequest struct {
 	Model    string              `json:"model"`
 	Stream   bool                `json:"stream"`
 	Messages []openAIChatMessage `json:"messages"`
+	Tools    []openAITool        `json:"tools"`
 }
 
 func decodeOpenAIChatRequest(t *testing.T, r *http.Request) openAIChatRequest {
@@ -935,6 +1058,45 @@ func writeOpenAISSE(w http.ResponseWriter, chunks ...string) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+chunk+"\"}}]}\n\n")
 	}
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func writeOpenAIToolCallSSE(w http.ResponseWriter, id string, argumentChunks ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	writeOpenAIToolDelta(w, id, "shell", "")
+	for _, chunk := range argumentChunks {
+		writeOpenAIToolDelta(w, "", "", chunk)
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func writeOpenAIToolDelta(w http.ResponseWriter, id, name, arguments string) {
+	payload, _ := json.Marshal(map[string]any{
+		"choices": []map[string]any{{
+			"delta": map[string]any{
+				"tool_calls": []map[string]any{{
+					"index": 0,
+					"id":    id,
+					"type":  "function",
+					"function": map[string]any{
+						"name":      name,
+						"arguments": arguments,
+					},
+				}},
+			},
+		}},
+	})
+	_, _ = io.WriteString(w, "data: "+string(payload)+"\n\n")
+}
+
+func openAIToolResult(t *testing.T, messages []openAIChatMessage) string {
+	t.Helper()
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "tool" {
+			return messages[i].Content
+		}
+	}
+	t.Fatalf("follow-up request missing tool result: %#v", messages)
+	return ""
 }
 
 func chatMessagesFromOpenAI(messages []openAIChatMessage) []chatMessage {
