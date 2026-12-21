@@ -48,14 +48,14 @@ type modelTurn struct {
 
 // shellRequestEvent is the pending command the window shows before it runs.
 type shellRequestEvent struct {
-	Command string
+	Command string `json:"command"`
 }
 
 // shellResultEvent is the approved or rejected command kept in the transcript.
 type shellResultEvent struct {
-	Command  string
-	Approved bool
-	Output   string
+	Command  string `json:"command"`
+	Approved bool   `json:"approved"`
+	Output   string `json:"output"`
 }
 
 type commandDecision int
