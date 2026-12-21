@@ -96,7 +96,7 @@ func combinedQuestion(questions []string) (string, error) {
 	parts := make([]string, 0, len(questions))
 	for _, question := range questions {
 		if strings.TrimSpace(question) == "" {
-			continue
+			return "", errors.New("question must not be empty")
 		}
 		parts = append(parts, question)
 	}
