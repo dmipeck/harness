@@ -285,7 +285,15 @@ func TestAskQueuedRejectsEmptyQuestions(t *testing.T) {
 }
 
 func TestAskEmptyFinishedAnswerShowsError(t *testing.T) {
-	stream := &fakeModelStream{chunks: nil}
+	assertEmptyFinishedAnswerFails(t, &fakeModelStream{chunks: nil})
+}
+
+func TestAskWhitespaceOnlyFinishedAnswerShowsError(t *testing.T) {
+	assertEmptyFinishedAnswerFails(t, &fakeModelStream{chunks: []string{"  ", "\n\t"}})
+}
+
+func assertEmptyFinishedAnswerFails(t *testing.T, stream modelStream) {
+	t.Helper()
 	var providerError string
 	handler := newChatService(stream, func(name string, data any) {
 		if name != eventProviderError {
@@ -300,35 +308,11 @@ func TestAskEmptyFinishedAnswerShowsError(t *testing.T) {
 
 	if err := handler.Ask("What is two plus two?"); err == nil {
 		t.Fatal("expected empty finished answer to fail")
-	} else if err.Error() != "The answer was empty" {
-		t.Fatalf("Ask error = %q, want The answer was empty", err.Error())
+	} else if !errors.Is(err, errEmptyAnswer) {
+		t.Fatalf("Ask error = %v, want %v", err, errEmptyAnswer)
 	}
-	if providerError != "The answer was empty" {
-		t.Fatalf("provider error event = %q, want The answer was empty", providerError)
-	}
-}
-
-func TestAskWhitespaceOnlyFinishedAnswerShowsError(t *testing.T) {
-	stream := &fakeModelStream{chunks: []string{"  ", "\n\t"}}
-	var providerError string
-	handler := newChatService(stream, func(name string, data any) {
-		if name != eventProviderError {
-			return
-		}
-		text, ok := data.(string)
-		if !ok {
-			t.Fatalf("provider error data type %T, want string", data)
-		}
-		providerError = text
-	})
-
-	if err := handler.Ask("What is two plus two?"); err == nil {
-		t.Fatal("expected whitespace-only finished answer to fail")
-	} else if err.Error() != "The answer was empty" {
-		t.Fatalf("Ask error = %q, want The answer was empty", err.Error())
-	}
-	if providerError != "The answer was empty" {
-		t.Fatalf("provider error event = %q, want The answer was empty", providerError)
+	if providerError != errEmptyAnswer.Error() {
+		t.Fatalf("provider error event = %q, want %q", providerError, errEmptyAnswer.Error())
 	}
 }
 
