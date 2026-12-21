@@ -65,6 +65,9 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
 			continue
