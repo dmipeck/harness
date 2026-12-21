@@ -23,7 +23,13 @@ func TestCreateSessionLeavesNothingToResumeUntilFirstFinishedTurn(t *testing.T) 
 		t.Fatal("CreateSession returned empty Session id")
 	}
 	listed := svc.ListSessions()
-	if len(listed) != 1 || listed[0].ID != created.ID {
+	foundCreated := false
+	for _, info := range listed {
+		if info.ID == created.ID {
+			foundCreated = true
+		}
+	}
+	if !foundCreated {
 		t.Fatalf("ListSessions = %#v, want the created Session", listed)
 	}
 
@@ -379,8 +385,17 @@ func TestDeleteOpenSessionOpensNewEmptySession(t *testing.T) {
 		t.Fatalf("new Session Turns = %#v, want none", turns)
 	}
 	listed := svc.ListSessions()
-	if len(listed) != 1 || listed[0].ID != info.ID {
-		t.Fatalf("ListSessions = %#v, want only the new empty Session", listed)
+	foundReplacement := false
+	for _, item := range listed {
+		if item.ID == open.ID {
+			t.Fatalf("ListSessions still includes deleted Session: %#v", listed)
+		}
+		if item.ID == info.ID {
+			foundReplacement = true
+		}
+	}
+	if !foundReplacement {
+		t.Fatalf("ListSessions = %#v, want the new empty Session", listed)
 	}
 
 	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
@@ -539,6 +554,62 @@ func TestApproveRejectCancelTargetOwningSession(t *testing.T) {
 	waitForAsk(t, doneBusy)
 }
 
+func TestCancelTurnNumbersAreScopedPerOpenSession(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	gateA := make(chan struct{})
+	gateB := make(chan struct{})
+	stream := &questionRoutedStream{byQuestion: map[string]modelStream{
+		"Stay on A": &gatedModelStream{gate: gateA, chunks: []string{"done A"}},
+		"Stay on B": &gatedModelStream{gate: gateB, chunks: []string{"done B"}},
+	}}
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+
+	a := svc.CreateSession()
+	doneA := make(chan error, 1)
+	go func() { doneA <- svc.AskTurn("Stay on A", 1) }()
+	waitUntil(t, func() bool {
+		for _, info := range svc.ListSessions() {
+			if info.ID == a.ID && info.Busy {
+				return true
+			}
+		}
+		return false
+	})
+
+	b := svc.CreateSession()
+	doneB := make(chan error, 1)
+	go func() { doneB <- svc.AskTurn("Stay on B", 1) }()
+	waitUntil(t, func() bool {
+		for _, info := range svc.ListSessions() {
+			if info.ID == b.ID && info.Busy {
+				return true
+			}
+		}
+		return false
+	})
+
+	if !svc.CancelTurn(1) {
+		t.Fatal("CancelTurn(1) on open Session B should cancel B")
+	}
+	waitForAsk(t, doneB)
+	assertSessionFlags(t, svc, a.ID, true, "")
+	assertSessionFlags(t, svc, b.ID, false, "")
+
+	if _, err := svc.SwitchSession(a.ID); err != nil {
+		t.Fatalf("SwitchSession A: %v", err)
+	}
+	if !svc.CancelTurn(1) {
+		t.Fatal("CancelTurn(1) on open Session A should cancel A")
+	}
+	waitForAsk(t, doneA)
+	assertSessionFlags(t, svc, a.ID, false, "")
+
+	close(gateA)
+	close(gateB)
+}
+
 func TestInactiveSessionReportsPendingCommandForPanel(t *testing.T) {
 	store := t.TempDir()
 	workspace := t.TempDir()
@@ -636,6 +707,148 @@ func TestSessionAskCancelApproveRejectStillWork(t *testing.T) {
 	}
 }
 
+func TestSetWorkspaceKeepsInFlightSessionAppendOnFinish(t *testing.T) {
+	store := t.TempDir()
+	workspaceA := filepath.Join(t.TempDir(), "project-a")
+	workspaceB := filepath.Join(t.TempDir(), "project-b")
+
+	gateA := make(chan struct{})
+	stream := &questionRoutedStream{byQuestion: map[string]modelStream{
+		"Question in A": &gatedModelStream{gate: gateA, chunks: []string{"answer A"}},
+	}}
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspaceA)
+	sessionA := svc.CreateSession()
+	doneA := startAsk(svc, "Question in A")
+
+	waitUntil(t, func() bool {
+		for _, info := range svc.ListSessions() {
+			if info.ID == sessionA.ID && info.Busy {
+				return true
+			}
+		}
+		return false
+	})
+
+	infoB, _, err := svc.SetWorkspace(workspaceB)
+	if err != nil {
+		t.Fatalf("SetWorkspace B: %v", err)
+	}
+	if infoB.ID == sessionA.ID {
+		t.Fatal("Workspace B opened Session A")
+	}
+
+	close(gateA)
+	waitForAsk(t, doneA)
+
+	pathA := sessionPath(store, workspaceA, sessionA.ID)
+	if _, err := os.Stat(pathA); err != nil {
+		t.Fatalf("Session A JSONL missing after finish across Workspace change: %v", err)
+	}
+	pathB := sessionPath(store, workspaceB, sessionA.ID)
+	if _, err := os.Stat(pathB); !os.IsNotExist(err) {
+		t.Fatalf("Session A must not write under Workspace B: %v", err)
+	}
+
+	backA, turnsA, err := svc.SetWorkspace(workspaceA)
+	if err != nil {
+		t.Fatalf("SetWorkspace A: %v", err)
+	}
+	if backA.ID != sessionA.ID {
+		t.Fatalf("resumed A id = %q, want %q", backA.ID, sessionA.ID)
+	}
+	if len(turnsA) != 1 || turnsA[0].Question != "Question in A" || turnsA[0].Answer != "answer A" {
+		t.Fatalf("Turns after switch back to A = %#v", turnsA)
+	}
+}
+
+func TestAppendFailureDoesNotMarkSessionPersisted(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "project")
+	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockedRoot, []byte("block"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer"}}, nil)
+	svc.useSessionStore(blockedRoot, workspace)
+	open := svc.CreateSession()
+	err := svc.Ask("Will this save?")
+	if err == nil {
+		t.Fatal("expected append failure to surface from Ask")
+	}
+	listed := svc.ListSessions()
+	found := false
+	for _, info := range listed {
+		if info.ID == open.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("ListSessions = %#v, want in-memory Session after failed append", listed)
+	}
+	svc.mu.Lock()
+	entry := svc.sessions[open.ID]
+	persisted := entry != nil && entry.Persisted
+	svc.mu.Unlock()
+	if persisted {
+		t.Fatal("Persisted must stay false when appendSessionTurn fails")
+	}
+	if _, statErr := os.Stat(sessionPath(blockedRoot, workspace, open.ID)); statErr == nil {
+		t.Fatal("unexpected Session file after failed append")
+	}
+}
+
+func TestAnswerEventsIncludeSessionID(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	var chunkEv answerChunkEvent
+	var doneEv answerDoneEvent
+	svc := newChatService(&fakeModelStream{chunks: []string{"Hi"}}, func(name string, data any) {
+		switch name {
+		case eventAnswerChunk:
+			chunkEv, _ = data.(answerChunkEvent)
+		case eventAnswerDone:
+			doneEv, _ = data.(answerDoneEvent)
+		}
+	})
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+	if err := svc.Ask("Hello?"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if chunkEv.SessionID != open.ID || chunkEv.Chunk != "Hi" {
+		t.Fatalf("answer-chunk = %#v, want session %q chunk Hi", chunkEv, open.ID)
+	}
+	if doneEv.SessionID != open.ID {
+		t.Fatalf("answer-done = %#v, want session %q", doneEv, open.ID)
+	}
+}
+
+func TestCreateSessionKeepsPriorEmptySessionListed(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	svc := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	svc.useSessionStore(store, workspace)
+
+	first := svc.CreateSession()
+	second := svc.CreateSession()
+	if first.ID == second.ID {
+		t.Fatal("expected distinct Session ids")
+	}
+	listed := svc.ListSessions()
+	ids := map[string]bool{}
+	for _, info := range listed {
+		ids[info.ID] = true
+	}
+	if !ids[first.ID] || !ids[second.ID] {
+		t.Fatalf("ListSessions = %#v, want both empty Sessions", listed)
+	}
+	current, turns := svc.CurrentSession()
+	if current.ID != second.ID || len(turns) != 0 {
+		t.Fatalf("current = %#v %#v, want open empty Session %q", current, turns, second.ID)
+	}
+}
+
 func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing.T) {
 	store := t.TempDir()
 	workspaceA := filepath.Join(t.TempDir(), "project-a")
@@ -659,13 +872,17 @@ func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing
 		t.Fatalf("Workspace B Turns = %#v, want none", turnsB)
 	}
 	listedB := svc.ListSessions()
-	if len(listedB) != 1 || listedB[0].ID != infoB.ID {
-		t.Fatalf("ListSessions in B = %#v, want only the empty Session", listedB)
-	}
+	foundEmptyB := false
 	for _, item := range listedB {
 		if item.ID == sessionA.ID {
 			t.Fatal("ListSessions for B included a Session from Workspace A")
 		}
+		if item.ID == infoB.ID {
+			foundEmptyB = true
+		}
+	}
+	if !foundEmptyB {
+		t.Fatalf("ListSessions in B = %#v, want empty Session %q", listedB, infoB.ID)
 	}
 
 	svc.stream = &fakeModelStream{chunks: []string{"answer b"}}
@@ -690,13 +907,17 @@ func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing
 		t.Fatalf("Turns in A = %#v", turnsA)
 	}
 	listedA := svc.ListSessions()
-	if len(listedA) != 1 || listedA[0].ID != sessionA.ID {
-		t.Fatalf("ListSessions in A = %#v, want only Session A", listedA)
-	}
+	foundA := false
 	for _, item := range listedA {
 		if item.ID == sessionB.ID {
 			t.Fatal("ListSessions for A included a Session from Workspace B")
 		}
+		if item.ID == sessionA.ID {
+			foundA = true
+		}
+	}
+	if !foundA {
+		t.Fatalf("ListSessions in A = %#v, want Session A", listedA)
 	}
 
 	backB, turnsBackB, err := svc.SetWorkspace(workspaceB)
@@ -710,8 +931,17 @@ func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing
 		t.Fatalf("Turns back in B = %#v", turnsBackB)
 	}
 	listedBackB := svc.ListSessions()
-	if len(listedBackB) != 1 || listedBackB[0].ID != sessionB.ID {
-		t.Fatalf("ListSessions back in B = %#v, want only Session B", listedBackB)
+	foundB := false
+	for _, item := range listedBackB {
+		if item.ID == sessionA.ID {
+			t.Fatal("ListSessions back in B included Session A")
+		}
+		if item.ID == sessionB.ID {
+			foundB = true
+		}
+	}
+	if !foundB {
+		t.Fatalf("ListSessions back in B = %#v, want Session B", listedBackB)
 	}
 }
 

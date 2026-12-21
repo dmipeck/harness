@@ -1,0 +1,50 @@
+/** Reads sessionId from Session-aware chat event payloads (camel or Pascal). */
+export function eventSessionId(data: unknown): string {
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  const value = data as Record<string, unknown>
+  if (typeof value.sessionId === 'string') {
+    return value.sessionId
+  }
+  if (typeof value.SessionID === 'string') {
+    return value.SessionID
+  }
+  return ''
+}
+
+/** Reads streamed answer text from chat:answer-chunk payloads. */
+export function eventChunkText(data: unknown): string {
+  if (typeof data === 'string') {
+    return data
+  }
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  const value = data as Record<string, unknown>
+  if (typeof value.chunk === 'string') {
+    return value.chunk
+  }
+  if (typeof value.Chunk === 'string') {
+    return value.Chunk
+  }
+  return ''
+}
+
+/** Reads provider error text from chat:provider-error payloads. */
+export function eventErrorText(data: unknown): string {
+  if (typeof data === 'string') {
+    return data
+  }
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  const value = data as Record<string, unknown>
+  if (typeof value.error === 'string') {
+    return value.error
+  }
+  if (typeof value.Error === 'string') {
+    return value.Error
+  }
+  return ''
+}

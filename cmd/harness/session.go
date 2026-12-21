@@ -51,6 +51,7 @@ type sessionRecord struct {
 
 type sessionEntry struct {
 	ID        string
+	Workspace string
 	Title     string
 	UpdatedAt time.Time
 	Persisted bool
@@ -103,30 +104,56 @@ func (s *ChatService) SetWorkspace(workspace string) (SessionInfo, []SessionTurn
 
 func (s *ChatService) openWorkspaceLocked(workspace string) SessionInfo {
 	s.workspace = workspace
-	s.sessions = map[string]*sessionEntry{}
 	s.sessionID = ""
+	if s.sessions == nil {
+		s.sessions = map[string]*sessionEntry{}
+	}
 
-	if s.sessionRoot == "" {
-		return s.openNewSessionLocked()
+	var best *sessionEntry
+	for _, entry := range s.sessions {
+		if entry.Workspace != workspace {
+			continue
+		}
+		if best == nil || sessionMoreRecent(entry, best) {
+			best = entry
+		}
 	}
-	latest, err := loadLatestSession(s.sessionRoot, workspace)
-	if err != nil || latest == nil {
-		return s.openNewSessionLocked()
+
+	if s.sessionRoot != "" {
+		latest, err := loadLatestSession(s.sessionRoot, workspace)
+		if err == nil && latest != nil {
+			if existing := s.sessions[latest.ID]; existing != nil {
+				if best == nil || sessionMoreRecent(existing, best) {
+					best = existing
+				}
+			} else if best == nil || sessionMoreRecent(latest, best) {
+				s.sessions[latest.ID] = latest
+				best = latest
+			}
+		}
 	}
-	s.sessions[latest.ID] = latest
-	s.sessionID = latest.ID
-	return s.sessionInfoLocked(latest)
+
+	if best != nil {
+		s.sessionID = best.ID
+		return s.sessionInfoLocked(best)
+	}
+	return s.openNewSessionLocked()
+}
+
+func sessionMoreRecent(a, b *sessionEntry) bool {
+	if a == nil {
+		return false
+	}
+	if b == nil {
+		return true
+	}
+	return a.UpdatedAt.After(b.UpdatedAt)
 }
 
 // CreateSession opens a new empty Session for the current Workspace. No file until a Turn finishes.
 func (s *ChatService) CreateSession() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessionID != "" {
-		if entry := s.sessions[s.sessionID]; entry != nil && !entry.Persisted && !entry.askRunning {
-			delete(s.sessions, s.sessionID)
-		}
-	}
 	return s.openNewSessionLocked()
 }
 
@@ -146,20 +173,17 @@ func (s *ChatService) ListSessions() []SessionInfo {
 	for _, entry := range persisted {
 		seen[entry.ID] = true
 		local := s.sessions[entry.ID]
-		if local != nil {
+		if local != nil && local.Workspace == s.workspace {
 			out = append(out, s.sessionInfoLocked(local))
 			continue
 		}
 		out = append(out, SessionInfo{ID: entry.ID, Title: entry.Title})
 	}
-	for id, entry := range s.sessions {
-		if seen[id] {
+	for _, entry := range s.sessions {
+		if entry.Workspace != s.workspace || seen[entry.ID] {
 			continue
 		}
-		// Keep empty in-memory Sessions that are open or still running a Turn.
-		if id != s.sessionID && !entry.Persisted && !entry.askRunning {
-			continue
-		}
+		// Empty non-persisted Sessions stay listable until the user deletes them.
 		out = append(out, s.sessionInfoLocked(entry))
 	}
 	return out
@@ -230,7 +254,7 @@ func (s *ChatService) RenameSession(id, title string) (SessionInfo, error) {
 	entry.Title = title
 	entry.UpdatedAt = time.Now().UTC()
 	if entry.Persisted && s.sessionRoot != "" {
-		if err := writeSessionMeta(s.sessionRoot, s.workspace, entry); err != nil {
+		if err := writeSessionMeta(s.sessionRoot, entry.Workspace, entry); err != nil {
 			return SessionInfo{}, err
 		}
 	}
@@ -251,7 +275,7 @@ func (s *ChatService) DeleteSession(id string) error {
 	}
 	wasOpen := id == s.sessionID
 	if entry.Persisted && s.sessionRoot != "" {
-		path := sessionPath(s.sessionRoot, s.workspace, id)
+		path := sessionPath(s.sessionRoot, entry.Workspace, id)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -294,23 +318,30 @@ func (s *ChatService) openNewSessionLocked() SessionInfo {
 		s.sessions = map[string]*sessionEntry{}
 	}
 	id := newSessionID()
-	entry := &sessionEntry{ID: id}
+	entry := &sessionEntry{ID: id, Workspace: s.workspace}
 	s.sessions[id] = entry
 	s.sessionID = id
 	return s.sessionInfoLocked(entry)
 }
 
-func (s *ChatService) persistFinishedTurnLocked(entry *sessionEntry, turn chatTurn) {
+func (s *ChatService) persistFinishedTurnLocked(entry *sessionEntry, turn chatTurn) error {
 	if s.sessionRoot == "" || entry == nil {
-		return
+		return nil
+	}
+	workspace := entry.Workspace
+	if workspace == "" {
+		workspace = s.workspace
 	}
 	if entry.Title == "" {
 		entry.Title = turn.Question
 	}
 	entry.UpdatedAt = time.Now().UTC()
+	if err := appendSessionTurn(s.sessionRoot, workspace, entry, turn); err != nil {
+		return err
+	}
 	entry.Persisted = true
 	entry.Turns = append(append([]chatTurn(nil), entry.Turns...), turn)
-	_ = appendSessionTurn(s.sessionRoot, s.workspace, entry, turn)
+	return nil
 }
 
 func (e *sessionEntry) viewTurns() []SessionTurnView {
@@ -463,7 +494,7 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 	}
 	defer f.Close()
 
-	entry := &sessionEntry{ID: id, Persisted: true}
+	entry := &sessionEntry{ID: id, Workspace: workspace, Persisted: true}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
