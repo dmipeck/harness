@@ -6,19 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
 const (
-	keyConfig       = "config"
-	keyWindowTitle  = "window.title"
-	keyWindowWidth  = "window.width"
-	keyWindowHeight = "window.height"
-	keyModelBaseURL = "model.base_url"
-	keyModelName    = "model.name"
-	keyModelAPIKey  = "model.api_key"
+	keyConfig         = "config"
+	keyWindowTitle    = "window.title"
+	keyWindowWidth    = "window.width"
+	keyWindowHeight   = "window.height"
+	keyModelBaseURL   = "model.base_url"
+	keyModelName      = "model.name"
+	keyModelAPIKey    = "model.api_key"
+	keyCommandTimeout = "command.timeout"
 
 	defaultWindowTitle  = "Harness"
 	defaultWindowWidth  = 800
@@ -29,12 +31,13 @@ const (
 
 // appConfig is the native configuration passed into the app.
 type appConfig struct {
-	Title        string
-	Width        int
-	Height       int
-	ModelBaseURL string
-	Model        string
-	APIKey       string
+	Title          string
+	Width          int
+	Height         int
+	ModelBaseURL   string
+	Model          string
+	APIKey         string
+	CommandTimeout time.Duration
 }
 
 func loadConfig(cmd *cobra.Command) (appConfig, error) {
@@ -46,8 +49,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	v.SetDefault(keyWindowHeight, defaultWindowHeight)
 	v.SetDefault(keyModelBaseURL, defaultModelBaseURL)
 	v.SetDefault(keyModelName, defaultModelName)
+	v.SetDefault(keyCommandTimeout, time.Duration(0))
 
-	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey} {
+	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyCommandTimeout} {
 		if err := v.BindEnv(key); err != nil {
 			return appConfig{}, err
 		}
@@ -71,12 +75,13 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 
 	cfg := appConfig{
-		Title:        v.GetString(keyWindowTitle),
-		Width:        v.GetInt(keyWindowWidth),
-		Height:       v.GetInt(keyWindowHeight),
-		ModelBaseURL: strings.TrimRight(v.GetString(keyModelBaseURL), "/"),
-		Model:        v.GetString(keyModelName),
-		APIKey:       v.GetString(keyModelAPIKey),
+		Title:          v.GetString(keyWindowTitle),
+		Width:          v.GetInt(keyWindowWidth),
+		Height:         v.GetInt(keyWindowHeight),
+		ModelBaseURL:   strings.TrimRight(v.GetString(keyModelBaseURL), "/"),
+		Model:          v.GetString(keyModelName),
+		APIKey:         v.GetString(keyModelAPIKey),
+		CommandTimeout: v.GetDuration(keyCommandTimeout),
 	}
 	if cfg.Title == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyWindowTitle)
@@ -92,6 +97,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 	if cfg.Model == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyModelName)
+	}
+	if cfg.CommandTimeout < 0 {
+		return appConfig{}, fmt.Errorf("%s must not be negative", keyCommandTimeout)
 	}
 	return cfg, nil
 }
