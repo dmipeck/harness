@@ -13,6 +13,8 @@ const (
 	eventProviderError = "chat:provider-error"
 )
 
+var errEmptyAnswer = errors.New("The answer was empty")
+
 // chatMessage is one provider message built from this window's transcript.
 type chatMessage struct {
 	Role    string
@@ -55,6 +57,7 @@ func newChatService(stream modelStream, emit func(name string, data any)) *ChatS
 // Ask streams the answer for one question through emit.
 // A later question includes earlier questions and finished answers from this window.
 // A provider failure emits chat:provider-error and keeps earlier turns.
+// An empty or whitespace-only finished answer is the same kind of failure.
 func (s *ChatService) Ask(question string) error {
 	s.mu.Lock()
 	s.nextTurn++
@@ -139,8 +142,12 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	s.cancel = nil
 	s.askRunning = false
 	if !wasCanceled && err == nil {
-		s.transcript[index].Answer = answer.String()
-		s.finishedTurn = turn
+		if strings.TrimSpace(answer.String()) == "" {
+			err = errEmptyAnswer
+		} else {
+			s.transcript[index].Answer = answer.String()
+			s.finishedTurn = turn
+		}
 	}
 	s.mu.Unlock()
 	cancel()

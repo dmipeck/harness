@@ -40,9 +40,16 @@ onMounted(() => {
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
-    error.value = typeof event.data === 'string' && event.data !== ''
+    const message = typeof event.data === 'string' && event.data !== ''
       ? event.data
       : 'The answer did not arrive.'
+    error.value = message
+    if (message === 'The answer was empty') {
+      const current = turns.value[turns.value.length - 1]
+      if (current && current.answer.trim() === '') {
+        current.answer = ''
+      }
+    }
   })
 })
 

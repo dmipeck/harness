@@ -284,6 +284,108 @@ func TestAskQueuedRejectsEmptyQuestions(t *testing.T) {
 	}
 }
 
+func TestAskEmptyFinishedAnswerShowsError(t *testing.T) {
+	stream := &fakeModelStream{chunks: nil}
+	var providerError string
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventProviderError {
+			return
+		}
+		text, ok := data.(string)
+		if !ok {
+			t.Fatalf("provider error data type %T, want string", data)
+		}
+		providerError = text
+	})
+
+	if err := handler.Ask("What is two plus two?"); err == nil {
+		t.Fatal("expected empty finished answer to fail")
+	} else if err.Error() != "The answer was empty" {
+		t.Fatalf("Ask error = %q, want The answer was empty", err.Error())
+	}
+	if providerError != "The answer was empty" {
+		t.Fatalf("provider error event = %q, want The answer was empty", providerError)
+	}
+}
+
+func TestAskWhitespaceOnlyFinishedAnswerShowsError(t *testing.T) {
+	stream := &fakeModelStream{chunks: []string{"  ", "\n\t"}}
+	var providerError string
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventProviderError {
+			return
+		}
+		text, ok := data.(string)
+		if !ok {
+			t.Fatalf("provider error data type %T, want string", data)
+		}
+		providerError = text
+	})
+
+	if err := handler.Ask("What is two plus two?"); err == nil {
+		t.Fatal("expected whitespace-only finished answer to fail")
+	} else if err.Error() != "The answer was empty" {
+		t.Fatalf("Ask error = %q, want The answer was empty", err.Error())
+	}
+	if providerError != "The answer was empty" {
+		t.Fatalf("provider error event = %q, want The answer was empty", providerError)
+	}
+}
+
+func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{chunks: nil},
+			{chunks: []string{"Four"}},
+			{chunks: []string{"  ", "\n"}, err: nil},
+			{chunks: []string{"Six"}},
+		},
+	}
+	handler := newChatService(stream, func(string, any) {})
+
+	if err := handler.Ask("What is two plus two?"); err == nil {
+		t.Fatal("expected empty finished answer to fail")
+	}
+	if len(handler.transcript) != 1 || handler.transcript[0].Question != "What is two plus two?" {
+		t.Fatalf("empty turn = %#v, want question kept", handler.transcript)
+	}
+	if handler.transcript[0].Answer != "" {
+		t.Fatalf("empty turn answer = %q, want empty", handler.transcript[0].Answer)
+	}
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+	)
+
+	if err := handler.Ask("What is three plus three?"); err == nil {
+		t.Fatal("expected whitespace-only finished answer to fail")
+	}
+	if err := handler.Ask("What is three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[3],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+	if len(handler.transcript) < 2 || handler.transcript[1].Answer != "Four" {
+		t.Fatalf("earlier finished turn lost: %#v", handler.transcript)
+	}
+	last := handler.transcript[len(handler.transcript)-1]
+	if last.Question != "What is three plus three?" || last.Answer != "Six" {
+		t.Fatalf("later turn = %#v, want question and answer Six", last)
+	}
+}
+
 func TestAskRejectsEmptyQuestion(t *testing.T) {
 	stream := &fakeModelStream{chunks: []string{"Hello"}}
 	handler := newChatService(stream, func(string, any) {})
