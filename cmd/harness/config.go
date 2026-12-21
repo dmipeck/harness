@@ -19,6 +19,7 @@ const (
 	keyModelBaseURL = "model.base_url"
 	keyModelName    = "model.name"
 	keyModelAPIKey  = "model.api_key"
+	keyWorkspace    = "workspace"
 
 	defaultWindowTitle  = "Harness"
 	defaultWindowWidth  = 800
@@ -35,6 +36,7 @@ type appConfig struct {
 	ModelBaseURL string
 	Model        string
 	APIKey       string
+	Workspace    string
 }
 
 func loadConfig(cmd *cobra.Command) (appConfig, error) {
@@ -46,8 +48,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	v.SetDefault(keyWindowHeight, defaultWindowHeight)
 	v.SetDefault(keyModelBaseURL, defaultModelBaseURL)
 	v.SetDefault(keyModelName, defaultModelName)
+	v.SetDefault(keyWorkspace, defaultWorkspace())
 
-	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey} {
+	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyWorkspace} {
 		if err := v.BindEnv(key); err != nil {
 			return appConfig{}, err
 		}
@@ -77,6 +80,7 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 		ModelBaseURL: strings.TrimRight(v.GetString(keyModelBaseURL), "/"),
 		Model:        v.GetString(keyModelName),
 		APIKey:       v.GetString(keyModelAPIKey),
+		Workspace:    v.GetString(keyWorkspace),
 	}
 	if cfg.Title == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyWindowTitle)
@@ -92,6 +96,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 	if cfg.Model == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyModelName)
+	}
+	if cfg.Workspace == "" {
+		cfg.Workspace = defaultWorkspace()
 	}
 	return cfg, nil
 }
