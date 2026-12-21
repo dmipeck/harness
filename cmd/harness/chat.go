@@ -339,7 +339,13 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	approved := decision == decisionApprove
 	output := shellRejected
 	if approved {
-		output = runHostShell(tool.Command, defaultWorkspace())
+		output = runHostShell(ctx, tool.Command, defaultWorkspace())
+	}
+	s.mu.Lock()
+	wasCanceled = s.canceledTurn == turn
+	s.mu.Unlock()
+	if wasCanceled || ctx.Err() != nil {
+		return "", false
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,

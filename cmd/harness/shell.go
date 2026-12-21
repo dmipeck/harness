@@ -2,19 +2,29 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 // runHostShell is a temporary unsandboxed runner. The sandboxing spec replaces it later.
 // It starts /bin/sh -c with one command string, uses workspace as cwd, inherits the host
 // environment, closes stdin, and returns combined output capped at 32 KiB.
-func runHostShell(command, workspace string) string {
-	cmd := exec.Command("/bin/sh", "-c", command)
+// Canceling ctx stops the command and its process group.
+func runHostShell(ctx context.Context, command, workspace string) string {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = workspace
 	cmd.Env = os.Environ()
 	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var buf cappedBuffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
