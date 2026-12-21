@@ -78,6 +78,42 @@ func TestApproveRunsCommandAndReturnsOutputToModel(t *testing.T) {
 	}
 }
 
+func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: "touch " + marker},
+		{chunks: []string{"I will skip that command."}},
+	}}
+	pending := make(chan struct{}, 1)
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+
+	done := startAsk(handler, "Please make a marker")
+	waitForShellRequest(t, pending)
+	handler.Reject()
+	waitForAsk(t, done)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("rejected command ran")
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != shellRejected {
+		t.Fatalf("tool result = %q, want %q", got, shellRejected)
+	}
+	if got := strings.Join(chunks, ""); got != "I will skip that command." {
+		t.Fatalf("continued answer = %q, want I will skip that command.", got)
+	}
+}
+
 func TestApprovedCommandUsesWorkspaceAsWorkingDirectory(t *testing.T) {
 	workspace := t.TempDir()
 	t.Chdir(workspace)
