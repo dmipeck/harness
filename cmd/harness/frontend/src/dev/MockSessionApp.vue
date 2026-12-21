@@ -19,6 +19,8 @@ const props = defineProps<{
   seed?: {
     id: string
     title: string
+    busy?: boolean
+    pendingCommand?: string
     turns: {
       question: string
       answer: string
@@ -40,6 +42,12 @@ function loadCurrent() {
   const { info, turns: views } = store.currentSession()
   activeSessionId.value = info.id
   turns.value = turnsFromSessionViews(views)
+  if (info.pendingCommand) {
+    const current = turns.value[turns.value.length - 1]
+    if (current) {
+      current.pendingCommand = info.pendingCommand
+    }
+  }
   refresh()
 }
 
@@ -55,9 +63,17 @@ function switchSession(id: string) {
     return
   }
   const views = store.switchSession(id)
+  const listed = store.listSessions()
+  sessions.value = listed
+  const info = listed.find((session) => session.id === id) ?? { id, title: '' }
   activeSessionId.value = id
   turns.value = turnsFromSessionViews(views)
-  refresh()
+  if (info.pendingCommand) {
+    const current = turns.value[turns.value.length - 1]
+    if (current) {
+      current.pendingCommand = info.pendingCommand
+    }
+  }
 }
 
 onMounted(() => {
@@ -88,6 +104,16 @@ onMounted(() => {
           <p class="whitespace-pre-wrap font-medium" data-chat-question>
             {{ turn.question }}
           </p>
+          <div
+            v-if="turn.pendingCommand"
+            class="space-y-2 rounded-md border border-border px-3 py-2"
+            data-chat-shell-request
+          >
+            <p class="whitespace-pre-wrap font-mono text-sm">
+              {{ turn.pendingCommand }}
+            </p>
+            <p class="text-sm text-muted-foreground">Waiting for Approve or Reject</p>
+          </div>
           <p
             v-if="turn.answer !== ''"
             class="whitespace-pre-wrap text-muted-foreground"

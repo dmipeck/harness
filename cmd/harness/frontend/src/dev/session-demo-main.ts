@@ -33,7 +33,60 @@ const seed =
           ],
         },
       ]
-    : undefined
+    : mode === 'busy'
+      ? [
+          {
+            id: 'session-open',
+            title: 'What is harness?',
+            turns: [
+              {
+                question: 'What is harness?',
+                answer: 'The Wails chat window.',
+                traces: [],
+              },
+            ],
+          },
+          {
+            id: 'session-busy',
+            title: 'Summarize the README',
+            busy: true,
+            turns: [
+              {
+                question: 'Summarize the README',
+                answer: '',
+                traces: [],
+              },
+            ],
+          },
+        ]
+      : mode === 'pending'
+        ? [
+            {
+              id: 'session-open',
+              title: 'What is a Turn?',
+              turns: [
+                {
+                  question: 'What is a Turn?',
+                  answer: 'One question and its answer in a Session.',
+                  traces: [],
+                },
+              ],
+            },
+            {
+              id: 'session-pending',
+              title: 'List Workspace files',
+              busy: true,
+              pendingCommand: 'ls -la',
+              turns: [
+                {
+                  question: 'List Workspace files',
+                  answer: '',
+                  traces: [],
+                },
+              ],
+            },
+          ]
+        : undefined
 
 createApp({
   render: () => h(MockSessionApp, { seed }),

@@ -9,8 +9,8 @@ describe('createSessionApi', () => {
     ])
     const api = createSessionApi(call)
     await expect(api.listSessions()).resolves.toEqual([
-      { id: 'a', title: 'First' },
-      { id: 'b', title: '' },
+      { id: 'a', title: 'First', busy: false, pendingCommand: undefined },
+      { id: 'b', title: '', busy: false, pendingCommand: undefined },
     ])
     expect(call).toHaveBeenCalledWith('main.ChatService.ListSessions')
   })
@@ -18,7 +18,12 @@ describe('createSessionApi', () => {
   it('creates a Session and returns its info', async () => {
     const call = vi.fn().mockResolvedValue({ id: 'new', title: '' })
     const api = createSessionApi(call)
-    await expect(api.createSession()).resolves.toEqual({ id: 'new', title: '' })
+    await expect(api.createSession()).resolves.toEqual({
+      id: 'new',
+      title: '',
+      busy: false,
+      pendingCommand: undefined,
+    })
     expect(call).toHaveBeenCalledWith('main.ChatService.CreateSession')
   })
 
@@ -29,7 +34,7 @@ describe('createSessionApi', () => {
     ])
     const api = createSessionApi(call)
     await expect(api.currentSession()).resolves.toEqual({
-      info: { id: 'cur', title: 'Ask' },
+      info: { id: 'cur', title: 'Ask', busy: false, pendingCommand: undefined },
       turns: [{ question: 'Ask', answer: 'Yes', traces: [] }],
     })
     expect(call).toHaveBeenCalledWith('main.ChatService.CurrentSession')

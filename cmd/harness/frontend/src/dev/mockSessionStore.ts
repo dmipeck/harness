@@ -4,6 +4,8 @@ type StoredSession = {
   id: string
   title: string
   turns: SessionTurnView[]
+  busy?: boolean
+  pendingCommand?: string
 }
 
 function newId() {
@@ -19,6 +21,8 @@ export function createMockSessionStore(seed?: StoredSession[]) {
     sessions.set(entry.id, {
       id: entry.id,
       title: entry.title,
+      busy: entry.busy,
+      pendingCommand: entry.pendingCommand,
       turns: entry.turns.map((turn) => ({
         question: turn.question,
         answer: turn.answer,
@@ -40,6 +44,8 @@ export function createMockSessionStore(seed?: StoredSession[]) {
       return [...sessions.values()].map((session) => ({
         id: session.id,
         title: session.title,
+        busy: Boolean(session.busy),
+        pendingCommand: session.pendingCommand,
       }))
     },
     createSession(): SessionInfo {
@@ -56,7 +62,12 @@ export function createMockSessionStore(seed?: StoredSession[]) {
         return { info: created, turns: [] }
       }
       return {
-        info: { id: session.id, title: session.title },
+        info: {
+          id: session.id,
+          title: session.title,
+          busy: Boolean(session.busy),
+          pendingCommand: session.pendingCommand,
+        },
         turns: session.turns.map((turn) => ({
           question: turn.question,
           answer: turn.answer,

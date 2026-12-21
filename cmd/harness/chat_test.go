@@ -312,11 +312,11 @@ func TestToolFailureKeepsEarlierTurns(t *testing.T) {
 	handler.Approve()
 	waitForAskError(t, done)
 
-	if len(handler.transcript) == 0 {
+	if len(handler.liveTranscript()) == 0 {
 		t.Fatal("expected earlier turns to stay in the transcript")
 	}
-	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.transcript[0])
+	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.liveTranscript()[0])
 	}
 }
 
@@ -362,10 +362,10 @@ func TestAskSucceedsAfterToolFailure(t *testing.T) {
 		chatMessage{Role: "assistant", Content: "Four"},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
-	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
+	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn lost after retry: %#v", handler.liveTranscript())
 	}
-	last := handler.transcript[len(handler.transcript)-1]
+	last := handler.liveTranscript()[len(handler.liveTranscript())-1]
 	if last.Question != "What is two plus four?" || last.Answer != "Six" {
 		t.Fatalf("retry turn = %#v, want question and answer Six", last)
 	}
@@ -443,11 +443,11 @@ func TestCommandStartFailureKeepsEarlierTurns(t *testing.T) {
 	handler.Approve()
 	waitForAskError(t, done)
 
-	if len(handler.transcript) == 0 {
+	if len(handler.liveTranscript()) == 0 {
 		t.Fatal("expected earlier turns to stay in the transcript")
 	}
-	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.transcript[0])
+	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.liveTranscript()[0])
 	}
 }
 
@@ -493,10 +493,10 @@ func TestAskSucceedsAfterCommandStartFailure(t *testing.T) {
 		chatMessage{Role: "assistant", Content: "Four"},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
-	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
+	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn lost after retry: %#v", handler.liveTranscript())
 	}
-	last := handler.transcript[len(handler.transcript)-1]
+	last := handler.liveTranscript()[len(handler.liveTranscript())-1]
 	if last.Question != "What is two plus four?" || last.Answer != "Six" {
 		t.Fatalf("retry turn = %#v, want question and answer Six", last)
 	}
@@ -1031,11 +1031,11 @@ func TestAskQueuedSendsQuestionsAsOneRequestInOrder(t *testing.T) {
 	assertTurnMessages(t, stream.requests[0],
 		chatMessage{Role: "user", Content: "What is two plus two?\nAnd three plus three?"},
 	)
-	if len(handler.transcript) != 1 {
-		t.Fatalf("transcript turns = %d, want 1", len(handler.transcript))
+	if len(handler.liveTranscript()) != 1 {
+		t.Fatalf("transcript turns = %d, want 1", len(handler.liveTranscript()))
 	}
-	if handler.transcript[0].Question != "What is two plus two?\nAnd three plus three?" || handler.transcript[0].Answer != "Eight" {
-		t.Fatalf("queued turn = %#v, want one combined question and one answer", handler.transcript[0])
+	if handler.liveTranscript()[0].Question != "What is two plus two?\nAnd three plus three?" || handler.liveTranscript()[0].Answer != "Eight" {
+		t.Fatalf("queued turn = %#v, want one combined question and one answer", handler.liveTranscript()[0])
 	}
 }
 
@@ -1062,11 +1062,11 @@ func TestAskQueuedIncludesEarlierFinishedTurn(t *testing.T) {
 		chatMessage{Role: "assistant", Content: "Four"},
 		chatMessage{Role: "user", Content: "And three plus three?\nAnd four plus four?"},
 	)
-	if len(handler.transcript) != 2 {
-		t.Fatalf("transcript turns = %d, want 2", len(handler.transcript))
+	if len(handler.liveTranscript()) != 2 {
+		t.Fatalf("transcript turns = %d, want 2", len(handler.liveTranscript()))
 	}
-	if handler.transcript[1].Answer != "Ten" {
-		t.Fatalf("queued answer = %q, want Ten", handler.transcript[1].Answer)
+	if handler.liveTranscript()[1].Answer != "Ten" {
+		t.Fatalf("queued answer = %q, want Ten", handler.liveTranscript()[1].Answer)
 	}
 }
 
@@ -1127,11 +1127,11 @@ func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
 	if err := handler.Ask("What is two plus two?"); err == nil {
 		t.Fatal("expected empty finished answer to fail")
 	}
-	if len(handler.transcript) != 1 || handler.transcript[0].Question != "What is two plus two?" {
-		t.Fatalf("empty turn = %#v, want question kept", handler.transcript)
+	if len(handler.liveTranscript()) != 1 || handler.liveTranscript()[0].Question != "What is two plus two?" {
+		t.Fatalf("empty turn = %#v, want question kept", handler.liveTranscript())
 	}
-	if handler.transcript[0].Answer != "" {
-		t.Fatalf("empty turn answer = %q, want empty", handler.transcript[0].Answer)
+	if handler.liveTranscript()[0].Answer != "" {
+		t.Fatalf("empty turn answer = %q, want empty", handler.liveTranscript()[0].Answer)
 	}
 
 	if err := handler.Ask("What is two plus two?"); err != nil {
@@ -1158,10 +1158,10 @@ func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
 		chatMessage{Role: "assistant", Content: "Four"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
-	if len(handler.transcript) < 2 || handler.transcript[1].Answer != "Four" {
-		t.Fatalf("earlier finished turn lost: %#v", handler.transcript)
+	if len(handler.liveTranscript()) < 2 || handler.liveTranscript()[1].Answer != "Four" {
+		t.Fatalf("earlier finished turn lost: %#v", handler.liveTranscript())
 	}
-	last := handler.transcript[len(handler.transcript)-1]
+	last := handler.liveTranscript()[len(handler.liveTranscript())-1]
 	if last.Question != "What is three plus three?" || last.Answer != "Six" {
 		t.Fatalf("later turn = %#v, want question and answer Six", last)
 	}
@@ -1203,11 +1203,11 @@ func TestAskProviderFailureKeepsEarlierTurns(t *testing.T) {
 	if !strings.Contains(providerError, "provider unavailable") {
 		t.Fatalf("provider error event = %q, want provider unavailable", providerError)
 	}
-	if len(handler.transcript) == 0 {
+	if len(handler.liveTranscript()) == 0 {
 		t.Fatal("expected earlier turns to stay in the transcript")
 	}
-	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.transcript[0])
+	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.liveTranscript()[0])
 	}
 }
 
@@ -1248,10 +1248,10 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 		chatMessage{Role: "assistant", Content: "Four"},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
-	if len(handler.transcript) < 1 || handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
-		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
+	if len(handler.liveTranscript()) < 1 || handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
+		t.Fatalf("earlier turn lost after retry: %#v", handler.liveTranscript())
 	}
-	last := handler.transcript[len(handler.transcript)-1]
+	last := handler.liveTranscript()[len(handler.liveTranscript())-1]
 	if last.Question != "What is two plus four?" || last.Answer != "Six" {
 		t.Fatalf("retry turn = %#v, want question and answer Six", last)
 	}

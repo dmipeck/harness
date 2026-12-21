@@ -43,6 +43,25 @@ describe('parseCurrentSession', () => {
     const turns: SessionTurnView[] = [
       { question: 'Hello', answer: 'Hi', traces: [] },
     ]
-    expect(parseCurrentSession([info, turns])).toEqual({ info, turns })
+    expect(parseCurrentSession([info, turns])).toEqual({
+      info: { id: 's1', title: 'Hello', busy: false, pendingCommand: undefined },
+      turns,
+    })
+  })
+
+  it('keeps busy and pendingCommand flags from SessionInfo', () => {
+    const info = {
+      ID: 's2',
+      Title: 'Shell wait',
+      Busy: true,
+      PendingCommand: 'ls',
+    }
+    const { info: parsed } = parseCurrentSession([info, []])
+    expect(parsed).toEqual({
+      id: 's2',
+      title: 'Shell wait',
+      busy: true,
+      pendingCommand: 'ls',
+    })
   })
 })

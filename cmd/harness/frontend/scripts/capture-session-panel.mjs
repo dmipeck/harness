@@ -51,6 +51,16 @@ try {
   await page.waitForSelector('[data-session-panel]')
   await page.waitForSelector('[data-chat-question]')
   await saveShot(page, 'session-resume-relaunch.png')
+
+  // Busy indicator on a Session with a Turn in flight.
+  await page.goto(`${base}?mode=busy`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-session-busy-indicator]')
+  await saveShot(page, 'session-panel-busy.png')
+
+  // Pending-command indicator on an inactive Session.
+  await page.goto(`${base}?mode=pending`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-session-pending-indicator]')
+  await saveShot(page, 'session-panel-pending-command.png')
 } finally {
   await browser.close()
 }
