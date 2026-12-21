@@ -8,6 +8,7 @@ func runApp(cfg appConfig) error {
 	chat := newChatService(newOpenAIStream(cfg.ModelBaseURL, cfg.Model, cfg.APIKey), func(name string, data any) {
 		application.Get().Event.Emit(name, data)
 	})
+	chat.commandTimeout = cfg.CommandTimeout
 	app := application.New(application.Options{
 		Name:        "Harness",
 		Description: "A Wails chat window",

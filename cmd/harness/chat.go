@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -16,6 +17,7 @@ const (
 
 	shellToolName  = "shell"
 	shellRejected  = "The command was rejected."
+	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
 )
 
@@ -91,6 +93,7 @@ type ChatService struct {
 	askRunning     bool
 	streamReturned bool
 	pending        chan commandDecision
+	commandTimeout time.Duration
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -339,7 +342,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	approved := decision == decisionApprove
 	output := shellRejected
 	if approved {
-		output = runHostShell(tool.Command, defaultWorkspace())
+		output = runHostShell(tool.Command, defaultWorkspace(), s.commandTimeout)
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,

@@ -263,6 +263,65 @@ func TestApprovedCommandInheritsHostEnvironment(t *testing.T) {
 	}
 }
 
+func TestNoCommandTimeoutAppliesUnlessConfigured(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "finished")
+	stream := approveAndFinish("sleep 0.3 && touch " + marker)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Wait a moment then mark")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("command was stopped even though no timeout is configured")
+	}
+	if got := toolResultContent(t, stream.requests[1]); got == "The command timed out." {
+		t.Fatal("tool result reported a timeout with no timeout configured")
+	}
+}
+
+func TestConfiguredTimeoutStopsLongCommandAndContinuesTurn(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "finished")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: "sleep 10 && touch " + marker},
+		{chunks: []string{"The command ran too long."}},
+	}}
+	var chunks []string
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+	handler.commandTimeout = 200 * time.Millisecond
+
+	done := startAsk(handler, "Run a long command")
+	waitForShellRequest(t, pending)
+	started := time.Now()
+	handler.Approve()
+	waitForAsk(t, done)
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("timed-out command took %s, want it stopped promptly", elapsed)
+	}
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("timed-out command kept running after the timeout")
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != "The command timed out." {
+		t.Fatalf("tool result = %q, want The command timed out.", got)
+	}
+	if got := strings.Join(chunks, ""); got != "The command ran too long." {
+		t.Fatalf("continued answer = %q, want The command ran too long.", got)
+	}
+}
+
 func approveAndFinish(command string) *fakeToolStream {
 	return &fakeToolStream{steps: []fakeToolStep{
 		{command: command},
