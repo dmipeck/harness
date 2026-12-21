@@ -66,8 +66,7 @@ type shellResultEvent struct {
 type commandDecision int
 
 const (
-	decisionNone commandDecision = iota
-	decisionApprove
+	decisionApprove commandDecision = iota
 	decisionReject
 )
 
