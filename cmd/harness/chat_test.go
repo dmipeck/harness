@@ -78,6 +78,101 @@ func TestApproveRunsCommandAndReturnsOutputToModel(t *testing.T) {
 	}
 }
 
+func TestCompoundAndUnparseableCommandsStillAsk(t *testing.T) {
+	for _, command := range []string{
+		`printf one && printf two`,
+		`this is not valid $((`,
+	} {
+		stream := approveAndFinish(command)
+		var seen string
+		pending := make(chan string, 1)
+		handler := newChatService(stream, func(name string, data any) {
+			if name != eventShellRequest {
+				return
+			}
+			req := data.(shellRequestEvent)
+			pending <- req.Command
+		})
+
+		done := startAsk(handler, "Run this")
+		select {
+		case seen = <-pending:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("command %q did not ask", command)
+		}
+		if seen != command {
+			t.Fatalf("pending command = %q, want %q", seen, command)
+		}
+		handler.Reject()
+		waitForAsk(t, done)
+	}
+}
+
+func TestSeveralApprovedCommandsRunUntilFinalAnswer(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s one`},
+		{command: `printf %s two`},
+		{chunks: []string{"both ran"}},
+	}}
+	pending := make(chan struct{}, 2)
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+
+	done := startAsk(handler, "Run two commands")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != "one" {
+		t.Fatalf("first tool result = %q, want one", got)
+	}
+	if got := toolResultContent(t, stream.requests[2]); got != "two" {
+		t.Fatalf("second tool result = %q, want two", got)
+	}
+	if got := strings.Join(chunks, ""); got != "both ran" {
+		t.Fatalf("final answer = %q, want both ran", got)
+	}
+}
+
+func TestShellOutputIsCappedAt32KiB(t *testing.T) {
+	stream := approveAndFinish(`dd if=/dev/zero bs=1024 count=40 status=none | tr '\0' 'a'`)
+	var result shellResultEvent
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellResult {
+			result = data.(shellResultEvent)
+		}
+	})
+
+	done := startAsk(handler, "Print a lot")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(result.Output) != shellOutputCap {
+		t.Fatalf("window output length = %d, want %d", len(result.Output), shellOutputCap)
+	}
+	got := toolResultContent(t, stream.requests[1])
+	if len(got) != shellOutputCap {
+		t.Fatalf("model tool result length = %d, want %d", len(got), shellOutputCap)
+	}
+}
+
 func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	stream := &fakeToolStream{steps: []fakeToolStep{
