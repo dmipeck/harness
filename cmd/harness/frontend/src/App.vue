@@ -4,6 +4,7 @@ import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { eventChunkText, eventErrorText, eventSessionId } from '@/lib/chatEvents'
 import { createSessionApi } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
@@ -25,36 +26,50 @@ const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodN
 
 const question = ref('')
 const turns = ref<Turn[]>([])
-const queued = ref<string[]>([])
+const queuedBySession = ref<Record<string, string[]>>({})
 const streamingBySession = ref<Record<string, boolean>>({})
 const error = ref('')
 const acceptingAnswer = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
 const workspace = ref('')
+const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
-let nextTurn = 0
-let currentTurn = 0
-let canceledThisTurn = false
-let releasingQueue = false
+const nextTurnBySession: Record<string, number> = {}
+const currentTurnBySession: Record<string, number> = {}
+const canceledBySession: Record<string, boolean> = {}
+const releasingBySession: Record<string, boolean> = {}
 
 function setSessionStreaming(sessionId: string, value: boolean) {
   streamingBySession.value = { ...streamingBySession.value, [sessionId]: value }
 }
 
-function eventSessionId(data: unknown): string {
-  if (!data || typeof data !== 'object') {
-    return ''
+function queueFor(sessionId: string): string[] {
+  const existing = queuedBySession.value[sessionId]
+  if (existing) {
+    return existing
   }
-  const value = data as Record<string, unknown>
-  if (typeof value.sessionId === 'string') {
-    return value.sessionId
-  }
-  if (typeof value.SessionID === 'string') {
-    return value.SessionID
-  }
-  return ''
+  const created: string[] = []
+  queuedBySession.value = { ...queuedBySession.value, [sessionId]: created }
+  return created
+}
+
+function setQueue(sessionId: string, items: string[]) {
+  queuedBySession.value = { ...queuedBySession.value, [sessionId]: items }
+}
+
+function clearSessionLocalState(sessionId: string) {
+  const nextQueued = { ...queuedBySession.value }
+  delete nextQueued[sessionId]
+  queuedBySession.value = nextQueued
+  delete nextTurnBySession[sessionId]
+  delete currentTurnBySession[sessionId]
+  delete canceledBySession[sessionId]
+  delete releasingBySession[sessionId]
+  const nextStreaming = { ...streamingBySession.value }
+  delete nextStreaming[sessionId]
+  streamingBySession.value = nextStreaming
 }
 
 async function refreshSessions() {
@@ -81,12 +96,12 @@ async function loadCurrentSession() {
 
 async function changeWorkspace(path: string) {
   error.value = ''
-  queued.value = []
   acceptingAnswer.value = false
   try {
     const { info, turns: views } = await sessionApi.setWorkspace(path)
     workspace.value = await sessionApi.currentWorkspace()
     applySessionViews(info, views)
+    acceptingAnswer.value = streaming.value
     await refreshSessions()
   } catch (err) {
     error.value = err instanceof Error && err.message !== ''
@@ -97,12 +112,12 @@ async function changeWorkspace(path: string) {
 
 async function createSession() {
   error.value = ''
-  queued.value = []
   acceptingAnswer.value = false
   try {
     const created = await sessionApi.createSession()
     activeSessionId.value = created.id
     turns.value = []
+    setQueue(created.id, [])
     await refreshSessions()
   } catch (err) {
     error.value = err instanceof Error && err.message !== ''
@@ -116,7 +131,6 @@ async function switchSession(id: string) {
     return
   }
   error.value = ''
-  queued.value = []
   acceptingAnswer.value = false
   try {
     const views = await sessionApi.switchSession(id)
@@ -146,9 +160,9 @@ async function renameSession(id: string, title: string) {
 
 async function deleteSession(id: string) {
   error.value = ''
-  queued.value = []
   try {
     await sessionApi.deleteSession(id)
+    clearSessionLocalState(id)
     if (id === activeSessionId.value) {
       await loadCurrentSession()
       return
@@ -204,23 +218,29 @@ let stopShellResult: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
     if (!acceptingAnswer.value) {
       return
     }
-    const chunk = typeof event.data === 'string' ? event.data : ''
+    const chunk = eventChunkText(event.data)
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.answer += chunk
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
     if (!acceptingAnswer.value) {
       return
     }
-    const message = typeof event.data === 'string' && event.data !== ''
-      ? event.data
-      : 'The answer did not arrive.'
-    error.value = message
+    const message = eventErrorText(event.data)
+    error.value = message !== '' ? message : 'The answer did not arrive.'
     if (message === 'The answer was empty') {
       const current = turns.value[turns.value.length - 1]
       if (current && current.answer.trim() === '') {
@@ -273,7 +293,10 @@ onUnmounted(() => {
 })
 
 function removeQueued(index: number) {
-  queued.value.splice(index, 1)
+  const sessionId = activeSessionId.value
+  const items = [...queueFor(sessionId)]
+  items.splice(index, 1)
+  setQueue(sessionId, items)
 }
 
 async function askQuestions(questions: string[], fromQueue = false) {
@@ -285,9 +308,10 @@ async function askQuestions(questions: string[], fromQueue = false) {
   }
   setSessionStreaming(sessionId, true)
   acceptingAnswer.value = true
-  canceledThisTurn = false
-  const turn = ++nextTurn
-  currentTurn = turn
+  canceledBySession[sessionId] = false
+  const turn = (nextTurnBySession[sessionId] ?? 0) + 1
+  nextTurnBySession[sessionId] = turn
+  currentTurnBySession[sessionId] = turn
   try {
     if (fromQueue) {
       await Call.ByName('main.ChatService.AskQueuedTurn', questions, turn)
@@ -317,21 +341,22 @@ async function askQuestions(questions: string[], fromQueue = false) {
 
 async function flushQueued() {
   const sessionId = activeSessionId.value
-  while (queued.value.length > 0) {
+  while ((queuedBySession.value[sessionId] ?? []).length > 0) {
     if (activeSessionId.value !== sessionId) {
       return
     }
-    const items = queued.value.splice(0, queued.value.length)
+    const items = [...queueFor(sessionId)]
+    setQueue(sessionId, [])
     await askQuestions(items, true)
     if (activeSessionId.value !== sessionId) {
       return
     }
-    if (releasingQueue) {
-      releasingQueue = false
-      canceledThisTurn = false
+    if (releasingBySession[sessionId]) {
+      releasingBySession[sessionId] = false
+      canceledBySession[sessionId] = false
       continue
     }
-    if (canceledThisTurn) {
+    if (canceledBySession[sessionId]) {
       return
     }
   }
@@ -341,9 +366,9 @@ async function afterTurn(sessionId: string) {
   if (activeSessionId.value !== sessionId) {
     return
   }
-  if (releasingQueue || !canceledThisTurn) {
-    releasingQueue = false
-    canceledThisTurn = false
+  if (releasingBySession[sessionId] || !canceledBySession[sessionId]) {
+    releasingBySession[sessionId] = false
+    canceledBySession[sessionId] = false
     await flushQueued()
   }
 }
@@ -376,14 +401,16 @@ async function rejectCommand() {
 }
 
 async function cancelAnswer() {
-  if (!streaming.value) {
+  const sessionId = activeSessionId.value
+  if (!(streamingBySession.value[sessionId] ?? false)) {
     return
   }
+  const turn = currentTurnBySession[sessionId] ?? 0
   try {
-    const canceled = await Call.ByName('main.ChatService.CancelTurn', currentTurn)
+    const canceled = await Call.ByName('main.ChatService.CancelTurn', turn)
     if (canceled) {
       acceptingAnswer.value = false
-      canceledThisTurn = true
+      canceledBySession[sessionId] = true
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
@@ -395,17 +422,18 @@ async function cancelAnswer() {
 }
 
 function submitForm() {
+  const sessionId = activeSessionId.value
   const text = question.value.trim()
   if (streaming.value) {
     if (text !== '') {
-      queued.value.push(text)
+      setQueue(sessionId, [...queueFor(sessionId), text])
       question.value = ''
       return
     }
     if (queued.value.length === 0) {
       return
     }
-    releasingQueue = true
+    releasingBySession[sessionId] = true
     void cancelAnswer()
     return
   }
@@ -416,7 +444,7 @@ function submitForm() {
   if (queued.value.length === 0) {
     return
   }
-  canceledThisTurn = false
+  canceledBySession[sessionId] = false
   void flushQueued()
 }
 </script>
