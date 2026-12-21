@@ -71,6 +71,41 @@ func (s *ChatService) AskTurn(question string, turn int) error {
 	return s.askTurn(question, turn)
 }
 
+// AskQueued streams one answer for queued questions sent as a single request, in order.
+func (s *ChatService) AskQueued(questions []string) error {
+	s.mu.Lock()
+	s.nextTurn++
+	turn := s.nextTurn
+	s.mu.Unlock()
+	return s.AskQueuedTurn(questions, turn)
+}
+
+// AskQueuedTurn streams one answer for queued questions on one numbered window turn.
+func (s *ChatService) AskQueuedTurn(questions []string, turn int) error {
+	if turn < 1 {
+		return errors.New("turn must be positive")
+	}
+	question, err := combinedQuestion(questions)
+	if err != nil {
+		return err
+	}
+	return s.askTurn(question, turn)
+}
+
+func combinedQuestion(questions []string) (string, error) {
+	parts := make([]string, 0, len(questions))
+	for _, question := range questions {
+		if strings.TrimSpace(question) == "" {
+			continue
+		}
+		parts = append(parts, question)
+	}
+	if len(parts) == 0 {
+		return "", errors.New("question must not be empty")
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
 func (s *ChatService) askTurn(question string, turn int) error {
 	if strings.TrimSpace(question) == "" {
 		return errors.New("question must not be empty")
