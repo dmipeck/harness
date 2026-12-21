@@ -93,5 +93,8 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return scanner.Err()
 }
