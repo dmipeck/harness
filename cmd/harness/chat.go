@@ -19,7 +19,10 @@ const (
 	shellOutputCap = 32 * 1024
 )
 
-var errEmptyAnswer = errors.New("The answer was empty")
+var (
+	errEmptyAnswer      = errors.New("The answer was empty")
+	errMissingWorkspace = errors.New("The Workspace is missing")
+)
 
 // chatMessage is one provider message built from this window's transcript.
 type chatMessage struct {
@@ -82,6 +85,7 @@ type ChatService struct {
 	mu             sync.Mutex
 	stream         modelStream
 	emit           func(name string, data any)
+	workspace      string
 	transcript     []chatTurn
 	cancel         context.CancelFunc
 	nextTurn       int
@@ -196,7 +200,11 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if outcome.Tool == nil {
 			break
 		}
-		result, continued := s.awaitShell(ctx, turn, outcome.Tool)
+		result, continued, toolErr := s.awaitShell(ctx, turn, outcome.Tool)
+		if toolErr != nil {
+			err = toolErr
+			break
+		}
 		if !continued {
 			break
 		}
@@ -311,7 +319,7 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (string, bool) {
+func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (string, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	s.pending = pending
@@ -325,7 +333,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 		s.mu.Lock()
 		s.pending = nil
 		s.mu.Unlock()
-		return "", false
+		return "", false, nil
 	}
 
 	s.mu.Lock()
@@ -333,20 +341,31 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	wasCanceled := s.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled {
-		return "", false
+		return "", false, nil
 	}
 
 	approved := decision == decisionApprove
 	output := shellRejected
 	if approved {
-		output = runHostShell(tool.Command, defaultWorkspace())
+		workspace := s.shellWorkspace()
+		if workspaceMissing(workspace) {
+			return "", false, errMissingWorkspace
+		}
+		output = runHostShell(tool.Command, workspace)
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,
 		Approved: approved,
 		Output:   output,
 	})
-	return output, true
+	return output, true, nil
+}
+
+func (s *ChatService) shellWorkspace() string {
+	if s.workspace != "" {
+		return s.workspace
+	}
+	return defaultWorkspace()
 }
 
 func transcriptMessages(turns []chatTurn) []chatMessage {

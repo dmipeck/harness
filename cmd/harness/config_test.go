@@ -31,6 +31,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.APIKey != "" {
 		t.Errorf("API key = %q, want empty", cfg.APIKey)
 	}
+	wantWorkspace, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != wantWorkspace {
+		t.Errorf("workspace = %q, want process cwd %q", cfg.Workspace, wantWorkspace)
+	}
 }
 
 func TestLoadConfigFromFile(t *testing.T) {
@@ -87,6 +94,32 @@ func TestLoadConfigFlagOverridesEnv(t *testing.T) {
 	}
 	if cfg.Height != defaultWindowHeight {
 		t.Errorf("height = %d, want %d", cfg.Height, defaultWindowHeight)
+	}
+}
+
+func TestLoadConfigWorkspaceFromFile(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "project")
+	path := writeConfig(t, "workspace: "+workspace+"\n")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != workspace {
+		t.Errorf("workspace = %q, want %q", cfg.Workspace, workspace)
+	}
+}
+
+func TestLoadConfigWorkspaceEnvOverridesFile(t *testing.T) {
+	path := writeConfig(t, "workspace: /from/file\n")
+	t.Setenv("HARNESS_WORKSPACE", "/from/env")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != "/from/env" {
+		t.Errorf("workspace = %q, want /from/env", cfg.Workspace)
 	}
 }
 

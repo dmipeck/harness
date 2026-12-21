@@ -234,6 +234,169 @@ func TestApprovedCommandUsesWorkspaceAsWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestMissingWorkspaceFailsToolAndDoesNotRunCommand(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	missing := filepath.Join(t.TempDir(), "missing-workspace")
+	stream := approveAndFinish("touch " + marker)
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	handler.workspace = missing
+
+	done := startAsk(handler, "Please make a marker")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAskError(t, done)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran with a missing Workspace")
+	}
+}
+
+func TestMissingWorkspaceShowsToolFailureInChat(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-workspace")
+	stream := approveAndFinish(`printf %s should-not-run`)
+	pending := make(chan struct{}, 1)
+	var providerError string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventProviderError {
+			text, ok := data.(string)
+			if !ok {
+				t.Fatalf("provider error data type %T, want string", data)
+			}
+			providerError = text
+		}
+	})
+	handler.workspace = missing
+
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	err := waitForAskError(t, done)
+	if err == nil {
+		t.Fatal("expected missing Workspace to fail the Tool")
+	}
+	if providerError == "" {
+		t.Fatal("expected Tool failure to show an error in the chat")
+	}
+	if providerError != err.Error() {
+		t.Fatalf("chat error = %q, want %q", providerError, err.Error())
+	}
+}
+
+func TestToolFailureKeepsEarlierTurns(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-workspace")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{chunks: []string{"Four"}},
+		{command: `printf %s should-not-run`},
+	}}
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	handler.workspace = missing
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAskError(t, done)
+
+	if len(handler.transcript) == 0 {
+		t.Fatal("expected earlier turns to stay in the transcript")
+	}
+	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
+		t.Fatalf("earlier turn = %#v, want question and answer preserved", handler.transcript[0])
+	}
+}
+
+func TestAskSucceedsAfterToolFailure(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-workspace")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{chunks: []string{"Four"}},
+		{command: `printf %s should-not-run`},
+		{chunks: []string{"Six"}},
+	}}
+	pending := make(chan struct{}, 1)
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+	handler.workspace = missing
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAskError(t, done)
+
+	chunks = nil
+	if err := handler.Ask("What is two plus four?"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(chunks, ""); got != "Six" {
+		t.Fatalf("retry answer = %q, want Six", got)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[2],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is two plus four?"},
+	)
+	if handler.transcript[0].Question != "What is two plus two?" || handler.transcript[0].Answer != "Four" {
+		t.Fatalf("earlier turn lost after retry: %#v", handler.transcript)
+	}
+	last := handler.transcript[len(handler.transcript)-1]
+	if last.Question != "What is two plus four?" || last.Answer != "Six" {
+		t.Fatalf("retry turn = %#v, want question and answer Six", last)
+	}
+}
+
+func TestConfiguredWorkspaceIsCommandWorkingDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	t.Chdir(t.TempDir())
+	stream := approveAndFinish(`pwd`)
+	handler, pending := chatWaitingForShell(stream)
+	handler.workspace = workspace
+
+	done := startAsk(handler, "Where are we?")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	got := strings.TrimSpace(toolResultContent(t, stream.requests[1]))
+	want, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotResolved != want {
+		t.Fatalf("command cwd = %q, want configured Workspace %q", gotResolved, want)
+	}
+}
+
 func TestApprovedCommandSeesStdinEOF(t *testing.T) {
 	stream := approveAndFinish(`cat`)
 	handler, pending := chatWaitingForShell(stream)
@@ -1165,6 +1328,20 @@ func waitForAsk(t *testing.T, done <-chan error) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Ask did not return after cancel")
 	}
+}
+
+func waitForAskError(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected Ask to fail")
+		}
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ask did not return after Tool failure")
+	}
+	return nil
 }
 
 func startAsk(handler *ChatService, question string) <-chan error {
