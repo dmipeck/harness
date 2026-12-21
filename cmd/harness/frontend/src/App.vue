@@ -30,6 +30,7 @@ const error = ref('')
 const acceptingAnswer = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
+const workspace = ref('')
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 const sessionBusy = computed(() => streaming.value)
 let nextTurn = 0
@@ -42,10 +43,30 @@ async function refreshSessions() {
 }
 
 async function loadCurrentSession() {
+  workspace.value = await sessionApi.currentWorkspace()
   const { info, turns: views } = await sessionApi.currentSession()
   activeSessionId.value = info.id
   turns.value = turnsFromSessionViews(views)
   await refreshSessions()
+}
+
+async function changeWorkspace(path: string) {
+  if (sessionBusy.value) {
+    return
+  }
+  error.value = ''
+  queued.value = []
+  try {
+    const { info, turns: views } = await sessionApi.setWorkspace(path)
+    workspace.value = await sessionApi.currentWorkspace()
+    activeSessionId.value = info.id
+    turns.value = turnsFromSessionViews(views)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Workspace could not be opened.'
+  }
 }
 
 async function createSession() {
@@ -319,8 +340,10 @@ function submitForm() {
       :sessions="sessions"
       :active-id="activeSessionId"
       :disabled="sessionBusy"
+      :workspace="workspace"
       @create="createSession"
       @switch="switchSession"
+      @workspace="changeWorkspace"
     />
     <div class="flex min-w-0 flex-1 flex-col">
     <div

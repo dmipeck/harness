@@ -289,3 +289,82 @@ func TestSessionAskCancelApproveRejectStillWork(t *testing.T) {
 		t.Fatalf("finished Turns after cancel = %d, want 2", len(turns))
 	}
 }
+
+func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing.T) {
+	store := t.TempDir()
+	workspaceA := filepath.Join(t.TempDir(), "project-a")
+	workspaceB := filepath.Join(t.TempDir(), "project-b")
+
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer a"}}, nil)
+	svc.useSessionStore(store, workspaceA)
+	sessionA := svc.CreateSession()
+	if err := svc.Ask("Question in A"); err != nil {
+		t.Fatalf("Ask in A: %v", err)
+	}
+
+	infoB, turnsB, err := svc.SetWorkspace(workspaceB)
+	if err != nil {
+		t.Fatalf("SetWorkspace B: %v", err)
+	}
+	if infoB.ID == "" || infoB.ID == sessionA.ID {
+		t.Fatalf("empty Workspace B Session = %#v, want a new empty Session", infoB)
+	}
+	if len(turnsB) != 0 {
+		t.Fatalf("Workspace B Turns = %#v, want none", turnsB)
+	}
+	listedB := svc.ListSessions()
+	if len(listedB) != 1 || listedB[0].ID != infoB.ID {
+		t.Fatalf("ListSessions in B = %#v, want only the empty Session", listedB)
+	}
+	for _, item := range listedB {
+		if item.ID == sessionA.ID {
+			t.Fatal("ListSessions for B included a Session from Workspace A")
+		}
+	}
+
+	svc.stream = &fakeModelStream{chunks: []string{"answer b"}}
+	sessionB := svc.CreateSession()
+	if err := svc.Ask("Question in B"); err != nil {
+		t.Fatalf("Ask in B: %v", err)
+	}
+
+	svc.stream = &fakeModelStream{chunks: []string{"answer a2"}}
+	olderA, _, err := svc.SetWorkspace(workspaceA)
+	if err != nil {
+		t.Fatalf("SetWorkspace back to A: %v", err)
+	}
+	if olderA.ID != sessionA.ID {
+		t.Fatalf("resumed A id = %q, want latest %q", olderA.ID, sessionA.ID)
+	}
+	infoA, turnsA := svc.CurrentSession()
+	if infoA.ID != sessionA.ID || infoA.Title != "Question in A" {
+		t.Fatalf("CurrentSession in A = %#v, want Session A", infoA)
+	}
+	if len(turnsA) != 1 || turnsA[0].Question != "Question in A" || turnsA[0].Answer != "answer a" {
+		t.Fatalf("Turns in A = %#v", turnsA)
+	}
+	listedA := svc.ListSessions()
+	if len(listedA) != 1 || listedA[0].ID != sessionA.ID {
+		t.Fatalf("ListSessions in A = %#v, want only Session A", listedA)
+	}
+	for _, item := range listedA {
+		if item.ID == sessionB.ID {
+			t.Fatal("ListSessions for A included a Session from Workspace B")
+		}
+	}
+
+	backB, turnsBackB, err := svc.SetWorkspace(workspaceB)
+	if err != nil {
+		t.Fatalf("SetWorkspace B again: %v", err)
+	}
+	if backB.ID != sessionB.ID {
+		t.Fatalf("resumed B id = %q, want %q", backB.ID, sessionB.ID)
+	}
+	if len(turnsBackB) != 1 || turnsBackB[0].Question != "Question in B" {
+		t.Fatalf("Turns back in B = %#v", turnsBackB)
+	}
+	listedBackB := svc.ListSessions()
+	if len(listedBackB) != 1 || listedBackB[0].ID != sessionB.ID {
+		t.Fatalf("ListSessions back in B = %#v, want only Session B", listedBackB)
+	}
+}
