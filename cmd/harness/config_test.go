@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -30,6 +31,16 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if cfg.APIKey != "" {
 		t.Errorf("API key = %q, want empty", cfg.APIKey)
+	}
+	wantWorkspace, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != wantWorkspace {
+		t.Errorf("workspace = %q, want process cwd %q", cfg.Workspace, wantWorkspace)
+	}
+	if cfg.CommandTimeout != 0 {
+		t.Errorf("command timeout = %s, want off", cfg.CommandTimeout)
 	}
 }
 
@@ -90,6 +101,32 @@ func TestLoadConfigFlagOverridesEnv(t *testing.T) {
 	}
 }
 
+func TestLoadConfigWorkspaceFromFile(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "project")
+	path := writeConfig(t, "workspace: "+workspace+"\n")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != workspace {
+		t.Errorf("workspace = %q, want %q", cfg.Workspace, workspace)
+	}
+}
+
+func TestLoadConfigWorkspaceEnvOverridesFile(t *testing.T) {
+	path := writeConfig(t, "workspace: /from/file\n")
+	t.Setenv("HARNESS_WORKSPACE", "/from/env")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != "/from/env" {
+		t.Errorf("workspace = %q, want /from/env", cfg.Workspace)
+	}
+}
+
 func TestLoadConfigModelFromFile(t *testing.T) {
 	path := writeConfig(t, "model:\n  base_url: http://127.0.0.1:8080/v1\n  name: local-model\n  api_key: file-key\n")
 	cmd := mustRootCmd(t, "--config", path)
@@ -139,6 +176,31 @@ func TestLoadConfigAPIKeyFromEnv(t *testing.T) {
 	}
 	if cfg.APIKey != "env-only-key" {
 		t.Errorf("API key = %q, want env-only-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigCommandTimeoutFromFile(t *testing.T) {
+	path := writeConfig(t, "command:\n  timeout: 200ms\n")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CommandTimeout != 200*time.Millisecond {
+		t.Errorf("command timeout = %s, want 200ms", cfg.CommandTimeout)
+	}
+}
+
+func TestLoadConfigCommandTimeoutEnvOverridesFile(t *testing.T) {
+	path := writeConfig(t, "command:\n  timeout: 200ms\n")
+	t.Setenv("HARNESS_COMMAND_TIMEOUT", "1s")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CommandTimeout != time.Second {
+		t.Errorf("command timeout = %s, want 1s", cfg.CommandTimeout)
 	}
 }
 

@@ -70,3 +70,29 @@ func TestIndexServesChatShellAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexServesShellApprovalControls(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	newHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	script := regexp.MustCompile(`src="(/assets/[^"]+\.js)"`)
+	match := script.FindStringSubmatch(rec.Body.String())
+	if match == nil {
+		t.Fatal("index does not load a built JavaScript bundle")
+	}
+	jsReq := httptest.NewRequest(http.MethodGet, match[1], nil)
+	jsRec := httptest.NewRecorder()
+	newHandler().ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK {
+		t.Fatalf("bundle %s status = %d, want %d", match[1], jsRec.Code, http.StatusOK)
+	}
+	bundle := jsRec.Body.String()
+	for _, want := range []string{"Approve", "Reject", "chat:shell-request", "chat:shell-result"} {
+		if !strings.Contains(bundle, want) {
+			t.Errorf("frontend bundle missing shell approval text %q", want)
+		}
+	}
+}

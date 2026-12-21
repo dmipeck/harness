@@ -27,26 +27,40 @@ func newOpenAIStream(baseURL, model, apiKey string) *openAIStream {
 	}
 }
 
-func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
-	payloadMessages := make([]map[string]string, 0, len(messages))
+func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+	payloadMessages := make([]map[string]any, 0, len(messages))
 	for _, message := range messages {
-		payloadMessages = append(payloadMessages, map[string]string{
-			"role":    message.Role,
-			"content": message.Content,
-		})
+		payloadMessages = append(payloadMessages, openAIPayloadMessage(message))
 	}
 	payload, err := json.Marshal(map[string]any{
 		"model":    s.model,
 		"stream":   true,
 		"messages": payloadMessages,
+		"tools": []map[string]any{{
+			"type": "function",
+			"function": map[string]any{
+				"name":        shellToolName,
+				"description": "Run one shell command on the host after the user approves it.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{
+							"type":        "string",
+							"description": "The shell command string to run.",
+						},
+					},
+					"required": []string{"command"},
+				},
+			},
+		}},
 	})
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if s.apiKey != "" {
@@ -55,18 +69,19 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("provider status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return modelTurn{}, fmt.Errorf("provider status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	assembled := map[int]*assembledToolCall{}
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
@@ -74,27 +89,110 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
-			return nil
+			return finishOpenAITurn(assembled)
 		}
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return fmt.Errorf("decode stream chunk: %w", err)
+			return modelTurn{}, fmt.Errorf("decode stream chunk: %w", err)
 		}
-		if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Content == "" {
+		if len(chunk.Choices) == 0 {
 			continue
 		}
-		if err := onChunk(chunk.Choices[0].Delta.Content); err != nil {
-			return err
+		delta := chunk.Choices[0].Delta
+		if delta.Content != "" {
+			if err := onChunk(delta.Content); err != nil {
+				return modelTurn{}, err
+			}
+		}
+		for _, call := range delta.ToolCalls {
+			current := assembled[call.Index]
+			if current == nil {
+				current = &assembledToolCall{}
+				assembled[call.Index] = current
+			}
+			if call.ID != "" {
+				current.id = call.ID
+			}
+			if call.Function.Name != "" {
+				current.name = call.Function.Name
+			}
+			current.arguments.WriteString(call.Function.Arguments)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return modelTurn{}, err
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return modelTurn{}, err
+	}
+	return finishOpenAITurn(assembled)
+}
+
+type assembledToolCall struct {
+	id        string
+	name      string
+	arguments strings.Builder
+}
+
+func finishOpenAITurn(assembled map[int]*assembledToolCall) (modelTurn, error) {
+	call := assembled[0]
+	if call == nil || call.name != shellToolName {
+		return modelTurn{}, nil
+	}
+	command, err := shellCommandFromArguments(call.arguments.String())
+	if err != nil {
+		return modelTurn{}, err
+	}
+	return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
+}
+
+func shellCommandFromArguments(arguments string) (string, error) {
+	var parsed struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &parsed); err != nil {
+		return "", fmt.Errorf("decode shell arguments: %w", err)
+	}
+	return parsed.Command, nil
+}
+
+func openAIPayloadMessage(message chatMessage) map[string]any {
+	payload := map[string]any{
+		"role":    message.Role,
+		"content": message.Content,
+	}
+	if message.ToolCallID != "" {
+		payload["tool_call_id"] = message.ToolCallID
+	}
+	if len(message.ToolCalls) == 0 {
+		return payload
+	}
+	calls := make([]map[string]any, 0, len(message.ToolCalls))
+	for _, call := range message.ToolCalls {
+		arguments, _ := json.Marshal(map[string]string{"command": call.Command})
+		calls = append(calls, map[string]any{
+			"id":   call.ID,
+			"type": "function",
+			"function": map[string]any{
+				"name":      call.Name,
+				"arguments": string(arguments),
+			},
+		})
+	}
+	payload["tool_calls"] = calls
+	return payload
 }
