@@ -121,7 +121,9 @@ func TestSeveralApprovedCommandsRunUntilFinalAnswer(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventAnswerChunk {
-			chunks = append(chunks, data.(string))
+			if c, ok := answerChunkText(data); ok {
+				chunks = append(chunks, c)
+			}
 		}
 	})
 
@@ -186,7 +188,9 @@ func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventAnswerChunk {
-			chunks = append(chunks, data.(string))
+			if c, ok := answerChunkText(data); ok {
+				chunks = append(chunks, c)
+			}
 		}
 	})
 
@@ -266,9 +270,9 @@ func TestMissingWorkspaceShowsToolFailureInChat(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventProviderError {
-			text, ok := data.(string)
+			text, ok := providerErrorText(data)
 			if !ok {
-				t.Fatalf("provider error data type %T, want string", data)
+				t.Fatalf("provider error data type %T, want providerErrorEvent", data)
 			}
 			providerError = text
 		}
@@ -334,7 +338,9 @@ func TestAskSucceedsAfterToolFailure(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventAnswerChunk {
-			chunks = append(chunks, data.(string))
+			if c, ok := answerChunkText(data); ok {
+				chunks = append(chunks, c)
+			}
 		}
 	})
 	handler.workspace = missing
@@ -393,9 +399,9 @@ func TestCommandStartFailureFailsToolAndShowsError(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventProviderError {
-			text, ok := data.(string)
+			text, ok := providerErrorText(data)
 			if !ok {
-				t.Fatalf("provider error data type %T, want string", data)
+				t.Fatalf("provider error data type %T, want providerErrorEvent", data)
 			}
 			providerError = text
 		}
@@ -465,7 +471,9 @@ func TestAskSucceedsAfterCommandStartFailure(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventAnswerChunk {
-			chunks = append(chunks, data.(string))
+			if c, ok := answerChunkText(data); ok {
+				chunks = append(chunks, c)
+			}
 		}
 	})
 	handler.workspace = workspace
@@ -588,7 +596,9 @@ func TestConfiguredTimeoutStopsLongCommandAndContinuesTurn(t *testing.T) {
 			pending <- struct{}{}
 		}
 		if name == eventAnswerChunk {
-			chunks = append(chunks, data.(string))
+			if c, ok := answerChunkText(data); ok {
+				chunks = append(chunks, c)
+			}
 		}
 	})
 	handler.commandTimeout = 200 * time.Millisecond
@@ -694,7 +704,9 @@ func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
 		if name != eventAnswerChunk {
 			return
 		}
-		chunks = append(chunks, data.(string))
+		if c, ok := answerChunkText(data); ok {
+			chunks = append(chunks, c)
+		}
 	})
 
 	done := startAsk(handler, "What is two plus two?")
@@ -772,7 +784,7 @@ func TestCancelDoesNotEmitProviderError(t *testing.T) {
 		if name != eventProviderError {
 			return
 		}
-		providerError, _ = data.(string)
+		providerError, _ = providerErrorText(data)
 	})
 
 	cancelAskInFlight(t, handler, stream.started, "What is two plus two?")
@@ -1096,9 +1108,9 @@ func assertEmptyFinishedAnswerFails(t *testing.T, stream modelStream) {
 		if name != eventProviderError {
 			return
 		}
-		text, ok := data.(string)
+		text, ok := providerErrorText(data)
 		if !ok {
-			t.Fatalf("provider error data type %T, want string", data)
+			t.Fatalf("provider error data type %T, want providerErrorEvent", data)
 		}
 		providerError = text
 	})
@@ -1187,9 +1199,9 @@ func TestAskProviderFailureKeepsEarlierTurns(t *testing.T) {
 		if name != eventProviderError {
 			return
 		}
-		text, ok := data.(string)
+		text, ok := providerErrorText(data)
 		if !ok {
-			t.Fatalf("provider error data type %T, want string", data)
+			t.Fatalf("provider error data type %T, want providerErrorEvent", data)
 		}
 		providerError = text
 	})
@@ -1224,7 +1236,9 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 		if name != eventAnswerChunk {
 			return
 		}
-		chunks = append(chunks, data.(string))
+		if c, ok := answerChunkText(data); ok {
+			chunks = append(chunks, c)
+		}
 	})
 
 	if err := handler.Ask("What is two plus two?"); err != nil {
@@ -1270,7 +1284,9 @@ func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
 		if name != eventAnswerChunk {
 			return
 		}
-		chunks = append(chunks, data.(string))
+		if c, ok := answerChunkText(data); ok {
+			chunks = append(chunks, c)
+		}
 	})
 
 	if err := handler.Ask("What is two plus two?"); err != nil {
@@ -1298,15 +1314,17 @@ func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
 
 func TestAskStreamsFakeAnswer(t *testing.T) {
 	var chunks []string
+	var chunkSession string
 	handler := newChatService(&fakeModelStream{chunks: []string{"Hel", "lo"}}, func(name string, data any) {
 		if name != eventAnswerChunk {
 			return
 		}
-		text, ok := data.(string)
+		ev, ok := data.(answerChunkEvent)
 		if !ok {
-			t.Fatalf("chunk data type %T, want string", data)
+			t.Fatalf("chunk data type %T, want answerChunkEvent", data)
 		}
-		chunks = append(chunks, text)
+		chunkSession = ev.SessionID
+		chunks = append(chunks, ev.Chunk)
 	})
 
 	if err := handler.Ask("What is two plus two?"); err != nil {
@@ -1314,6 +1332,10 @@ func TestAskStreamsFakeAnswer(t *testing.T) {
 	}
 	if got := strings.Join(chunks, ""); got != "Hello" {
 		t.Fatalf("streamed answer = %q, want Hello", got)
+	}
+	info, _ := handler.CurrentSession()
+	if chunkSession == "" || chunkSession != info.ID {
+		t.Fatalf("chunk sessionId = %q, want %q", chunkSession, info.ID)
 	}
 }
 
@@ -1781,7 +1803,9 @@ func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 		if name != eventAnswerChunk {
 			return
 		}
-		chunks = append(chunks, data.(string))
+		if c, ok := answerChunkText(data); ok {
+			chunks = append(chunks, c)
+		}
 	})
 	if err := handler.Ask("What is two plus two?"); err != nil {
 		t.Fatal(err)
@@ -2095,6 +2119,28 @@ func startAsk(handler *ChatService, question string) <-chan error {
 		done <- handler.Ask(question)
 	}()
 	return done
+}
+
+func answerChunkText(data any) (string, bool) {
+	switch v := data.(type) {
+	case string:
+		return v, true
+	case answerChunkEvent:
+		return v.Chunk, true
+	default:
+		return "", false
+	}
+}
+
+func providerErrorText(data any) (string, bool) {
+	switch v := data.(type) {
+	case string:
+		return v, true
+	case providerErrorEvent:
+		return v.Error, true
+	default:
+		return "", false
+	}
 }
 
 func cancelAskInFlight(t *testing.T, handler *ChatService, started <-chan struct{}, question string) {

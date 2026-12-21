@@ -51,6 +51,23 @@ type modelTurn struct {
 	Tool *toolRequest
 }
 
+// answerChunkEvent is one streamed answer fragment for a Session.
+type answerChunkEvent struct {
+	SessionID string `json:"sessionId"`
+	Chunk     string `json:"chunk"`
+}
+
+// answerDoneEvent marks a finished answer stream for a Session.
+type answerDoneEvent struct {
+	SessionID string `json:"sessionId"`
+}
+
+// providerErrorEvent is a provider failure for a Session.
+type providerErrorEvent struct {
+	SessionID string `json:"sessionId"`
+	Error     string `json:"error"`
+}
+
 // shellRequestEvent is the pending command the window shows before it runs.
 type shellRequestEvent struct {
 	SessionID string `json:"sessionId"`
@@ -202,15 +219,11 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			answer.WriteString(chunk)
 			s.mu.Lock()
 			live := s.sessions[sessionID]
-			open := s.sessionID == sessionID
 			if live != nil && index < len(live.Transcript) {
 				live.Transcript[index].Answer = answer.String()
 			}
 			s.mu.Unlock()
-			// Only the open Session streams chunks to the window; others catch up on switch.
-			if open {
-				s.emit(eventAnswerChunk, chunk)
-			}
+			s.emit(eventAnswerChunk, answerChunkEvent{SessionID: sessionID, Chunk: chunk})
 			return nil
 		})
 		if err != nil {
@@ -247,7 +260,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 
 	s.mu.Lock()
 	live := s.sessions[sessionID]
-	open := s.sessionID == sessionID
 	wasCanceled := false
 	if live != nil {
 		live.streamReturned = true
@@ -265,8 +277,11 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			} else {
 				live.Transcript[index].Answer = answer.String()
 				live.Transcript[index].Traces = traces
-				live.finishedTurn = turn
-				s.persistFinishedTurnLocked(live, live.Transcript[index])
+				if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
+					err = persistErr
+				} else {
+					live.finishedTurn = turn
+				}
 			}
 		} else if index < len(live.Transcript) {
 			// Drop partial text so unfinished Turns are not treated as finished.
@@ -281,14 +296,10 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		return nil
 	}
 	if err != nil {
-		if open {
-			s.emit(eventProviderError, err.Error())
-		}
+		s.emit(eventProviderError, providerErrorEvent{SessionID: sessionID, Error: err.Error()})
 		return err
 	}
-	if open {
-		s.emit(eventAnswerDone, nil)
-	}
+	s.emit(eventAnswerDone, answerDoneEvent{SessionID: sessionID})
 	return nil
 }
 
