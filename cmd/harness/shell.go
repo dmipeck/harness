@@ -13,8 +13,9 @@ import (
 // runHostShell is a temporary unsandboxed runner. The sandboxing spec replaces it later.
 // It starts /bin/sh -c with one command string, uses workspace as cwd, inherits the host
 // environment, closes stdin, applies an optional timeout, and returns combined output capped at 32 KiB.
+// A failure to start the command is returned as an error.
 // Canceling ctx or reaching the timeout stops the command and its process group.
-func runHostShell(ctx context.Context, command, workspace string, timeout time.Duration) string {
+func runHostShell(ctx context.Context, command, workspace string, timeout time.Duration) (string, error) {
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = workspace
 	cmd.Env = os.Environ()
@@ -24,7 +25,7 @@ func runHostShell(ctx context.Context, command, workspace string, timeout time.D
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	if err := cmd.Start(); err != nil {
-		return buf.String()
+		return "", err
 	}
 	done := make(chan struct{})
 	go func() {
@@ -41,15 +42,15 @@ func runHostShell(ctx context.Context, command, workspace string, timeout time.D
 
 	select {
 	case <-done:
-		return buf.String()
+		return buf.String(), nil
 	case <-ctx.Done():
 		killProcessGroup(cmd)
 		<-done
-		return buf.String()
+		return buf.String(), nil
 	case <-timeoutC:
 		killProcessGroup(cmd)
 		<-done
-		return shellTimedOut
+		return shellTimedOut, nil
 	}
 }
 
