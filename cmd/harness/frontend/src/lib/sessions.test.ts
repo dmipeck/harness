@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest'
+import {
+  parseCurrentSession,
+  sessionLabel,
+  turnsFromSessionViews,
+  type SessionInfo,
+  type SessionTurnView,
+} from './sessions'
+
+describe('sessionLabel', () => {
+  it('uses New Session when the title is empty', () => {
+    expect(sessionLabel({ id: 'a', title: '' })).toBe('New Session')
+  })
+
+  it('uses the Session title when present', () => {
+    expect(sessionLabel({ id: 'a', title: 'What is harness?' })).toBe('What is harness?')
+  })
+})
+
+describe('turnsFromSessionViews', () => {
+  it('maps Session Turns into the chat Turn shape', () => {
+    const views: SessionTurnView[] = [
+      {
+        question: 'list files',
+        answer: 'done',
+        traces: [{ command: 'ls', approved: true, output: 'a.txt' }],
+      },
+    ]
+    expect(turnsFromSessionViews(views)).toEqual([
+      {
+        question: 'list files',
+        answer: 'done',
+        pendingCommand: '',
+        traces: [{ command: 'ls', approved: true, output: 'a.txt' }],
+      },
+    ])
+  })
+})
+
+describe('parseCurrentSession', () => {
+  it('reads Wails multi-return as Session plus Turns', () => {
+    const info: SessionInfo = { id: 's1', title: 'Hello' }
+    const turns: SessionTurnView[] = [
+      { question: 'Hello', answer: 'Hi', traces: [] },
+    ]
+    expect(parseCurrentSession([info, turns])).toEqual({ info, turns })
+  })
+})

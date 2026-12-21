@@ -1,0 +1,48 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createSessionApi } from './sessionApi'
+
+describe('createSessionApi', () => {
+  it('lists Sessions from ChatService.ListSessions', async () => {
+    const call = vi.fn().mockResolvedValue([
+      { id: 'a', title: 'First' },
+      { id: 'b', title: '' },
+    ])
+    const api = createSessionApi(call)
+    await expect(api.listSessions()).resolves.toEqual([
+      { id: 'a', title: 'First' },
+      { id: 'b', title: '' },
+    ])
+    expect(call).toHaveBeenCalledWith('main.ChatService.ListSessions')
+  })
+
+  it('creates a Session and returns its info', async () => {
+    const call = vi.fn().mockResolvedValue({ id: 'new', title: '' })
+    const api = createSessionApi(call)
+    await expect(api.createSession()).resolves.toEqual({ id: 'new', title: '' })
+    expect(call).toHaveBeenCalledWith('main.ChatService.CreateSession')
+  })
+
+  it('loads the current Session and its Turns', async () => {
+    const call = vi.fn().mockResolvedValue([
+      { id: 'cur', title: 'Ask' },
+      [{ question: 'Ask', answer: 'Yes', traces: [] }],
+    ])
+    const api = createSessionApi(call)
+    await expect(api.currentSession()).resolves.toEqual({
+      info: { id: 'cur', title: 'Ask' },
+      turns: [{ question: 'Ask', answer: 'Yes', traces: [] }],
+    })
+    expect(call).toHaveBeenCalledWith('main.ChatService.CurrentSession')
+  })
+
+  it('switches Session and returns that Session’s Turns', async () => {
+    const call = vi.fn().mockResolvedValue([
+      { question: 'Earlier', answer: 'Reply', traces: [] },
+    ])
+    const api = createSessionApi(call)
+    await expect(api.switchSession('a')).resolves.toEqual([
+      { question: 'Earlier', answer: 'Reply', traces: [] },
+    ])
+    expect(call).toHaveBeenCalledWith('main.ChatService.SwitchSession', 'a')
+  })
+})
