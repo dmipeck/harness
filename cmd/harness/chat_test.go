@@ -14,18 +14,10 @@ import (
 )
 
 func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
-	stream := newCancelableModelStream()
+	stream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
 	handler := newChatService(stream, func(string, any) {})
 
-	done := make(chan error, 1)
-	go func() {
-		done <- handler.Ask("What is two plus two?")
-	}()
-
-	waitForStreamStart(t, stream.started)
-
-	handler.Cancel()
-	waitForAsk(t, done)
+	cancelAskInFlight(t, handler, stream.started, "What is two plus two?")
 
 	if !stream.aborted() {
 		t.Fatal("expected cancel to abort the in-flight provider request")
@@ -33,16 +25,13 @@ func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
 }
 
 func TestCancelOmitsCanceledTurnFromNextRequest(t *testing.T) {
-	stream := newCancelThenAnswerStream(nil, []string{"Six"})
+	stream := newFakeCancelStream(
+		fakeStreamCall{waitForCancel: true},
+		fakeStreamCall{chunks: []string{"Six"}},
+	)
 	handler := newChatService(stream, func(string, any) {})
 
-	done := make(chan error, 1)
-	go func() {
-		done <- handler.Ask("What is two plus two?")
-	}()
-	waitForStreamStart(t, stream.started)
-	handler.Cancel()
-	waitForAsk(t, done)
+	cancelAskInFlight(t, handler, stream.started, "What is two plus two?")
 
 	if err := handler.Ask("What is three plus three?"); err != nil {
 		t.Fatal(err)
@@ -56,7 +45,10 @@ func TestCancelOmitsCanceledTurnFromNextRequest(t *testing.T) {
 }
 
 func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
-	stream := newCancelThenAnswerStream([]string{"Fo", "ur"}, []string{"Six"})
+	stream := newFakeCancelStream(
+		fakeStreamCall{chunks: []string{"Fo", "ur"}, waitForCancel: true},
+		fakeStreamCall{chunks: []string{"Six"}},
+	)
 	var chunks []string
 	handler := newChatService(stream, func(name string, data any) {
 		if name != eventAnswerChunk {
@@ -65,10 +57,7 @@ func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
 		chunks = append(chunks, data.(string))
 	})
 
-	done := make(chan error, 1)
-	go func() {
-		done <- handler.Ask("What is two plus two?")
-	}()
+	done := startAsk(handler, "What is two plus two?")
 	waitForStreamStart(t, stream.started)
 	if got := strings.Join(chunks, ""); got != "Four" {
 		t.Fatalf("partial streamed answer = %q, want Four", got)
@@ -88,27 +77,18 @@ func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
 }
 
 func TestCancelKeepsEarlierFinishedTurnOnNextRequest(t *testing.T) {
-	stream := &sequencedCancelStream{
-		steps: []sequencedCancelStep{
-			{chunks: []string{"Four"}},
-			{chunks: []string{"Si"}, waitForCancel: true},
-			{chunks: []string{"Eight"}},
-		},
-	}
+	stream := newFakeCancelStream(
+		fakeStreamCall{chunks: []string{"Four"}},
+		fakeStreamCall{chunks: []string{"Si"}, waitForCancel: true},
+		fakeStreamCall{chunks: []string{"Eight"}},
+	)
 	handler := newChatService(stream, func(string, any) {})
-	stream.started = make(chan struct{})
 
 	if err := handler.Ask("What is two plus two?"); err != nil {
 		t.Fatal(err)
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- handler.Ask("What is three plus three?")
-	}()
-	waitForStreamStart(t, stream.started)
-	handler.Cancel()
-	waitForAsk(t, done)
+	cancelAskInFlight(t, handler, stream.started, "What is three plus three?")
 
 	if err := handler.Ask("What is four plus four?"); err != nil {
 		t.Fatal(err)
@@ -146,7 +126,7 @@ func TestCancelAfterFinishedAnswerDoesNothing(t *testing.T) {
 }
 
 func TestCancelDoesNotEmitProviderError(t *testing.T) {
-	stream := newCancelableModelStream("Four")
+	stream := newFakeCancelStream(fakeStreamCall{chunks: []string{"Four"}, waitForCancel: true})
 	var providerError string
 	handler := newChatService(stream, func(name string, data any) {
 		if name != eventProviderError {
@@ -155,13 +135,7 @@ func TestCancelDoesNotEmitProviderError(t *testing.T) {
 		providerError, _ = data.(string)
 	})
 
-	done := make(chan error, 1)
-	go func() {
-		done <- handler.Ask("What is two plus two?")
-	}()
-	waitForStreamStart(t, stream.started)
-	handler.Cancel()
-	waitForAsk(t, done)
+	cancelAskInFlight(t, handler, stream.started, "What is two plus two?")
 	if providerError != "" {
 		t.Fatalf("provider error after cancel = %q, want none", providerError)
 	}
@@ -515,117 +489,80 @@ func waitForAsk(t *testing.T, done <-chan error) {
 	}
 }
 
-type sequencedCancelStep struct {
-	chunks        []string
-	waitForCancel bool
+func startAsk(handler *ChatService, question string) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- handler.Ask(question)
+	}()
+	return done
 }
 
-type sequencedCancelStream struct {
-	steps     []sequencedCancelStep
+func cancelAskInFlight(t *testing.T, handler *ChatService, started <-chan struct{}, question string) {
+	t.Helper()
+	done := startAsk(handler, question)
+	waitForStreamStart(t, started)
+	handler.Cancel()
+	waitForAsk(t, done)
+}
+
+type fakeStreamCall struct {
+	chunks            []string
+	waitForCancel     bool
+	returnNilOnCancel bool
+	err               error
+}
+
+type fakeCancelStream struct {
+	calls     []fakeStreamCall
 	next      int
-	started   chan struct{}
-	startOnce sync.Once
-	requests  [][]chatMessage
-}
-
-func (s *sequencedCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
-	copied := append([]chatMessage(nil), messages...)
-	s.requests = append(s.requests, copied)
-	if s.next >= len(s.steps) {
-		return errors.New("unexpected extra provider call")
-	}
-	step := s.steps[s.next]
-	s.next++
-	for _, chunk := range step.chunks {
-		if err := onChunk(chunk); err != nil {
-			return err
-		}
-	}
-	if step.waitForCancel {
-		s.startOnce.Do(func() { close(s.started) })
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	return nil
-}
-
-type cancelThenAnswerStream struct {
-	started     chan struct{}
-	startOnce   sync.Once
-	cancelFirst []string
-	nextChunks  []string
-	calls       int
-	requests    [][]chatMessage
-}
-
-func newCancelThenAnswerStream(cancelFirst, nextChunks []string) *cancelThenAnswerStream {
-	return &cancelThenAnswerStream{
-		started:     make(chan struct{}),
-		cancelFirst: cancelFirst,
-		nextChunks:  nextChunks,
-	}
-}
-
-func (s *cancelThenAnswerStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
-	copied := append([]chatMessage(nil), messages...)
-	s.requests = append(s.requests, copied)
-	s.calls++
-	if s.calls == 1 {
-		for _, chunk := range s.cancelFirst {
-			if err := onChunk(chunk); err != nil {
-				return err
-			}
-		}
-		s.startOnce.Do(func() { close(s.started) })
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	for _, chunk := range s.nextChunks {
-		if err := onChunk(chunk); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type cancelableModelStream struct {
 	started   chan struct{}
 	startOnce sync.Once
 	mu        sync.Mutex
 	canceled  bool
-	chunks    []string
 	requests  [][]chatMessage
 }
 
-func newCancelableModelStream(chunks ...string) *cancelableModelStream {
-	return &cancelableModelStream{
+func newFakeCancelStream(calls ...fakeStreamCall) *fakeCancelStream {
+	return &fakeCancelStream{
+		calls:   calls,
 		started: make(chan struct{}),
-		chunks:  chunks,
 	}
 }
 
-func (s *cancelableModelStream) aborted() bool {
+func (s *fakeCancelStream) aborted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.canceled
 }
 
-func (s *cancelableModelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
 	copied := append([]chatMessage(nil), messages...)
 	s.mu.Lock()
 	s.requests = append(s.requests, copied)
+	next := s.next
+	s.next++
 	s.mu.Unlock()
-	for _, chunk := range s.chunks {
+	if next >= len(s.calls) {
+		return errors.New("unexpected extra provider call")
+	}
+	call := s.calls[next]
+	for _, chunk := range call.chunks {
 		if err := onChunk(chunk); err != nil {
 			return err
 		}
 	}
-	s.startOnce.Do(func() { close(s.started) })
-	<-ctx.Done()
-	s.mu.Lock()
-	s.canceled = true
-	s.mu.Unlock()
-	return ctx.Err()
+	if call.waitForCancel {
+		s.startOnce.Do(func() { close(s.started) })
+		<-ctx.Done()
+		s.mu.Lock()
+		s.canceled = true
+		s.mu.Unlock()
+		if call.returnNilOnCancel {
+			return nil
+		}
+		return ctx.Err()
+	}
+	return call.err
 }
 
 func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
