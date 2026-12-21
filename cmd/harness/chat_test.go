@@ -1207,6 +1207,244 @@ func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
 	)
 }
 
+func TestAskIncludesEarlierApprovedToolTraceOnLaterQuestion(t *testing.T) {
+	command := `printf %s earlier-output`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"The command printed earlier-output."}},
+		{chunks: []string{"It printed earlier-output."}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What did that print?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[2],
+		"Run a command",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: command,
+			result:  "earlier-output",
+		}},
+		"The command printed earlier-output.",
+		"What did that print?",
+	)
+}
+
+func TestAskIncludesEarlierRejectedToolTraceOnLaterQuestion(t *testing.T) {
+	command := `printf %s hidden`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"I skipped that command."}},
+		{chunks: []string{"It was rejected."}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Do not run that")
+	waitForShellRequest(t, pending)
+	handler.Reject()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("Was that command run?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[2],
+		"Do not run that",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: command,
+			result:  shellRejected,
+		}},
+		"I skipped that command.",
+		"Was that command run?",
+	)
+}
+
+func TestAskIncludesCappedToolOutputOnLaterQuestion(t *testing.T) {
+	command := `dd if=/dev/zero bs=1024 count=40 status=none | tr '\0' 'a'`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"That printed a lot."}},
+		{chunks: []string{"The earlier output was capped."}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Print a lot")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("How much output was kept?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	got := toolResultContent(t, stream.requests[2])
+	if len(got) != shellOutputCap {
+		t.Fatalf("later tool result length = %d, want %d", len(got), shellOutputCap)
+	}
+}
+
+func TestAskIncludesTimedOutToolTraceOnLaterQuestion(t *testing.T) {
+	command := "sleep 10"
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"The command ran too long."}},
+		{chunks: []string{"It timed out."}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+	handler.commandTimeout = 200 * time.Millisecond
+
+	done := startAsk(handler, "Run a long command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("Did that command finish?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[2],
+		"Run a long command",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: command,
+			result:  shellTimedOut,
+		}},
+		"The command ran too long.",
+		"Did that command finish?",
+	)
+}
+
+func TestAskIncludesSeveralEarlierToolTracesOnLaterQuestion(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s one`},
+		{command: `printf %s two`},
+		{chunks: []string{"both ran"}},
+		{chunks: []string{"one then two"}},
+	}}
+	pending := make(chan struct{}, 2)
+	handler := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+
+	done := startAsk(handler, "Run two commands")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What ran?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[3],
+		"Run two commands",
+		[]toolTraceWant{
+			{callID: "call_shell", command: `printf %s one`, result: "one"},
+			{callID: "call_shell", command: `printf %s two`, result: "two"},
+		},
+		"both ran",
+		"What ran?",
+	)
+}
+
+func TestCanceledToolTurnStaysOutOfLaterQuestion(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s kept`},
+		{chunks: []string{"kept that output"}},
+		{command: `printf %s hidden`},
+		{chunks: []string{"later answer"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Keep this")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	done = startAsk(handler, "Cancel this")
+	waitForShellRequest(t, pending)
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What stayed?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[3],
+		"Keep this",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: `printf %s kept`,
+			result:  "kept",
+		}},
+		"kept that output",
+		"What stayed?",
+	)
+}
+
+func TestFailedToolTurnStaysOutOfLaterQuestion(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-workspace")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s kept`},
+		{chunks: []string{"kept that output"}},
+		{command: `printf %s should-not-run`},
+		{chunks: []string{"later answer"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Keep this")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	handler.workspace = missing
+	done = startAsk(handler, "Fail this")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAskError(t, done)
+
+	handler.workspace = t.TempDir()
+	if err := handler.Ask("What stayed?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
+	}
+	assertToolTraceTurn(t, stream.requests[3],
+		"Keep this",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: `printf %s kept`,
+			result:  "kept",
+		}},
+		"kept that output",
+		"What stayed?",
+	)
+}
+
 func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
 	var gotTools []openAITool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1271,6 +1509,49 @@ func TestOpenAIStreamedToolCallAssemblesCommandAndReturnsResult(t *testing.T) {
 	if got != "assembled" {
 		t.Fatalf("follow-up tool result = %q, want assembled", got)
 	}
+}
+
+func TestOpenAILaterQuestionCarriesEarlierToolTraces(t *testing.T) {
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		switch len(requests) {
+		case 1:
+			writeOpenAIToolCallSSE(w, "call_1", `{"command":"printf %s traced"}`)
+		case 2:
+			writeOpenAISSE(w, "first answer")
+		default:
+			writeOpenAISSE(w, "second answer")
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan struct{}, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What did that print?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(requests))
+	}
+	assertOpenAIToolTraceTurn(t, requests[2].Messages,
+		"Run a command",
+		"call_1",
+		"printf %s traced",
+		"traced",
+		"first answer",
+		"What did that print?",
+	)
 }
 
 func TestOpenAIFollowUpCarriesRejection(t *testing.T) {
@@ -1478,12 +1759,90 @@ func openAIToolResult(t *testing.T, messages []openAIChatMessage) string {
 	return ""
 }
 
+func assertOpenAIToolTraceTurn(t *testing.T, got []openAIChatMessage, question, callID, command, result, answer, laterQuestion string) {
+	t.Helper()
+	if len(got) != 5 {
+		t.Fatalf("later OpenAI messages = %d, want 5: %#v", len(got), got)
+	}
+	if got[0].Role != "user" || got[0].Content != question {
+		t.Errorf("earlier question = %#v, want user %q", got[0], question)
+	}
+	if got[1].Role != "assistant" || len(got[1].ToolCalls) != 1 {
+		t.Fatalf("tool call message = %#v, want assistant tool_calls", got[1])
+	}
+	call := got[1].ToolCalls[0]
+	if call.ID != callID || call.Function.Name != shellToolName {
+		t.Errorf("tool call = %#v, want id %q name %q", call, callID, shellToolName)
+	}
+	var arguments struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &arguments); err != nil {
+		t.Fatalf("decode tool arguments: %v", err)
+	}
+	if arguments.Command != command {
+		t.Errorf("tool command = %q, want %q", arguments.Command, command)
+	}
+	if got[2].Role != "tool" || got[2].ToolCallID != callID || got[2].Content != result {
+		t.Errorf("tool result = %#v, want tool %q for %q", got[2], result, callID)
+	}
+	if got[3].Role != "assistant" || got[3].Content != answer {
+		t.Errorf("earlier answer = %#v, want assistant %q", got[3], answer)
+	}
+	if got[4].Role != "user" || got[4].Content != laterQuestion {
+		t.Errorf("later question = %#v, want user %q", got[4], laterQuestion)
+	}
+}
+
 func chatMessagesFromOpenAI(messages []openAIChatMessage) []chatMessage {
 	out := make([]chatMessage, len(messages))
 	for i, message := range messages {
 		out[i] = chatMessage{Role: message.Role, Content: message.Content}
 	}
 	return out
+}
+
+type toolTraceWant struct {
+	callID  string
+	command string
+	result  string
+}
+
+func assertToolTraceTurn(t *testing.T, got []chatMessage, question string, traces []toolTraceWant, answer, laterQuestion string) {
+	t.Helper()
+	want := []chatMessage{{Role: "user", Content: question}}
+	for _, trace := range traces {
+		want = append(want,
+			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+				ID:      trace.callID,
+				Name:    shellToolName,
+				Command: trace.command,
+			}}},
+			chatMessage{Role: "tool", Content: trace.result, ToolCallID: trace.callID},
+		)
+	}
+	want = append(want,
+		chatMessage{Role: "assistant", Content: answer},
+		chatMessage{Role: "user", Content: laterQuestion},
+	)
+	if len(got) != len(want) {
+		t.Fatalf("provider request messages = %d, want %d: %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].Role != want[i].Role || got[i].Content != want[i].Content || got[i].ToolCallID != want[i].ToolCallID {
+			t.Errorf("message %d = %#v, want %#v", i, got[i], want[i])
+			continue
+		}
+		if len(got[i].ToolCalls) != len(want[i].ToolCalls) {
+			t.Errorf("message %d tool calls = %#v, want %#v", i, got[i].ToolCalls, want[i].ToolCalls)
+			continue
+		}
+		for j := range want[i].ToolCalls {
+			if got[i].ToolCalls[j] != want[i].ToolCalls[j] {
+				t.Errorf("message %d tool call %d = %#v, want %#v", i, j, got[i].ToolCalls[j], want[i].ToolCalls[j])
+			}
+		}
+	}
 }
 
 func assertTurnMessages(t *testing.T, got []chatMessage, want ...chatMessage) {
