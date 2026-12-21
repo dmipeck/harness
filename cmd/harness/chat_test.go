@@ -78,6 +78,77 @@ func TestApproveRunsCommandAndReturnsOutputToModel(t *testing.T) {
 	}
 }
 
+func TestApprovedCommandUsesWorkspaceAsWorkingDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	t.Chdir(workspace)
+	stream := approveAndFinish(`pwd`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Where are we?")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	got := strings.TrimSpace(toolResultContent(t, stream.requests[1]))
+	want, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotResolved != want {
+		t.Fatalf("command cwd = %q, want Workspace %q", gotResolved, want)
+	}
+}
+
+func TestApprovedCommandSeesStdinEOF(t *testing.T) {
+	stream := approveAndFinish(`cat`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Read stdin")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if got := toolResultContent(t, stream.requests[1]); got != "" {
+		t.Fatalf("stdin-reading command output = %q, want empty EOF", got)
+	}
+}
+
+func TestApprovedCommandInheritsHostEnvironment(t *testing.T) {
+	t.Setenv("HARNESS_SHELL_MARKER", "from-host")
+	stream := approveAndFinish(`printf %s "$HARNESS_SHELL_MARKER"`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Print the host marker")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if got := toolResultContent(t, stream.requests[1]); got != "from-host" {
+		t.Fatalf("inherited environment = %q, want from-host", got)
+	}
+}
+
+func approveAndFinish(command string) *fakeToolStream {
+	return &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"done"}},
+	}}
+}
+
+func chatWaitingForShell(stream modelStream) (*ChatService, <-chan struct{}) {
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	return handler, pending
+}
+
 func waitForShellRequest(t *testing.T, pending <-chan struct{}) {
 	t.Helper()
 	select {
