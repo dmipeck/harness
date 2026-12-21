@@ -15,6 +15,8 @@ const streaming = ref(false)
 const error = ref('')
 const canSend = computed(() => question.value.trim() !== '' && !streaming.value)
 const acceptingAnswer = ref(false)
+let nextTurn = 0
+let currentTurn = 0
 
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === ''
@@ -56,8 +58,10 @@ async function sendQuestion() {
   error.value = ''
   streaming.value = true
   acceptingAnswer.value = true
+  const turn = ++nextTurn
+  currentTurn = turn
   try {
-    await Call.ByName('main.ChatService.Ask', text)
+    await Call.ByName('main.ChatService.AskTurn', text, turn)
   } catch (err) {
     if (error.value === '') {
       error.value = err instanceof Error && err.message !== ''
@@ -74,9 +78,11 @@ async function cancelAnswer() {
   if (!streaming.value) {
     return
   }
-  acceptingAnswer.value = false
   try {
-    await Call.ByName('main.ChatService.Cancel')
+    const canceled = await Call.ByName('main.ChatService.CancelTurn', currentTurn)
+    if (canceled) {
+      acceptingAnswer.value = false
+    }
   } catch {
     // Cancel is silent: a finished or already-stopped turn stays usable.
   }

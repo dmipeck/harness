@@ -32,11 +32,17 @@ type chatTurn struct {
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
 type ChatService struct {
-	mu         sync.Mutex
-	stream     modelStream
-	emit       func(name string, data any)
-	transcript []chatTurn
-	cancel     context.CancelFunc
+	mu             sync.Mutex
+	stream         modelStream
+	emit           func(name string, data any)
+	transcript     []chatTurn
+	cancel         context.CancelFunc
+	nextTurn       int
+	activeTurn     int
+	canceledTurn   int
+	finishedTurn   int
+	askRunning     bool
+	streamReturned bool
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -50,6 +56,22 @@ func newChatService(stream modelStream, emit func(name string, data any)) *ChatS
 // A later question includes earlier questions and finished answers from this window.
 // A provider failure emits chat:provider-error and keeps earlier turns.
 func (s *ChatService) Ask(question string) error {
+	s.mu.Lock()
+	s.nextTurn++
+	turn := s.nextTurn
+	s.mu.Unlock()
+	return s.askTurn(question, turn)
+}
+
+// AskTurn streams the answer for one numbered window turn.
+func (s *ChatService) AskTurn(question string, turn int) error {
+	if turn < 1 {
+		return errors.New("turn must be positive")
+	}
+	return s.askTurn(question, turn)
+}
+
+func (s *ChatService) askTurn(question string, turn int) error {
 	if strings.TrimSpace(question) == "" {
 		return errors.New("question must not be empty")
 	}
@@ -59,8 +81,15 @@ func (s *ChatService) Ask(question string) error {
 	s.transcript = append(s.transcript, chatTurn{Question: question})
 	index := len(s.transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
+	s.activeTurn = turn
+	s.askRunning = true
+	s.streamReturned = false
 	s.cancel = cancel
+	alreadyCanceled := s.canceledTurn == turn
 	s.mu.Unlock()
+	if alreadyCanceled {
+		cancel()
+	}
 
 	var answer strings.Builder
 	err := s.stream.Stream(ctx, messages, func(chunk string) error {
@@ -70,21 +99,24 @@ func (s *ChatService) Ask(question string) error {
 	})
 
 	s.mu.Lock()
-	wasCanceled := ctx.Err() != nil
+	s.streamReturned = true
+	wasCanceled := s.canceledTurn == turn
 	s.cancel = nil
+	s.askRunning = false
+	if !wasCanceled && err == nil {
+		s.transcript[index].Answer = answer.String()
+		s.finishedTurn = turn
+	}
 	s.mu.Unlock()
 	cancel()
 
+	if wasCanceled {
+		return nil
+	}
 	if err != nil {
-		if wasCanceled {
-			return nil
-		}
 		s.emit(eventProviderError, err.Error())
 		return err
 	}
-	s.mu.Lock()
-	s.transcript[index].Answer = answer.String()
-	s.mu.Unlock()
 	s.emit(eventAnswerDone, nil)
 	return nil
 }
@@ -92,11 +124,47 @@ func (s *ChatService) Ask(question string) error {
 // Cancel aborts the in-flight provider request. A finished turn is left unchanged.
 func (s *ChatService) Cancel() {
 	s.mu.Lock()
-	cancel := s.cancel
+	turn := s.activeTurn
+	running := s.askRunning && !s.streamReturned
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if running {
+		s.CancelTurn(turn)
 	}
+}
+
+// CancelTurn aborts the numbered window turn. It returns false when that turn has already finished.
+func (s *ChatService) CancelTurn(turn int) bool {
+	if turn < 1 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.finishedTurn >= turn {
+		return false
+	}
+	if s.canceledTurn == turn {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return true
+	}
+	if !s.askRunning && s.activeTurn == turn {
+		return false
+	}
+	if s.askRunning && s.activeTurn == turn && s.streamReturned {
+		return false
+	}
+	if s.askRunning && s.activeTurn != turn {
+		return false
+	}
+	if !s.askRunning && turn <= s.activeTurn {
+		return false
+	}
+	s.canceledTurn = turn
+	if s.cancel != nil && s.activeTurn == turn {
+		s.cancel()
+	}
+	return true
 }
 
 func transcriptMessages(turns []chatTurn) []chatMessage {

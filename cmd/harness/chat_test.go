@@ -141,6 +141,86 @@ func TestCancelDoesNotEmitProviderError(t *testing.T) {
 	}
 }
 
+func TestCancelBeforeAskStartsAbortsTurn(t *testing.T) {
+	stream := newFakeCancelStream(
+		fakeStreamCall{waitForCancel: true},
+		fakeStreamCall{chunks: []string{"Six"}},
+	)
+	handler := newChatService(stream, func(string, any) {})
+
+	if !handler.CancelTurn(1) {
+		t.Fatal("expected cancel before Ask to record the turn")
+	}
+	if err := handler.AskTurn("What is two plus two?", 1); err != nil {
+		t.Fatal(err)
+	}
+	if !stream.aborted() {
+		t.Fatal("expected cancel before Ask to abort the provider request")
+	}
+	if err := handler.AskTurn("What is three plus three?", 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+}
+
+func TestCancelOmitsTurnWhenStreamReturnsNilAfterCancel(t *testing.T) {
+	stream := newFakeCancelStream(
+		fakeStreamCall{chunks: []string{"Four"}, waitForCancel: true, returnNilOnCancel: true},
+		fakeStreamCall{chunks: []string{"Six"}},
+	)
+	handler := newChatService(stream, func(string, any) {})
+
+	cancelAskInFlight(t, handler, stream.started, "What is two plus two?")
+
+	if err := handler.Ask("What is three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+}
+
+func TestCancelAfterStreamReturnedKeepsFinishedAnswer(t *testing.T) {
+	stream := newFakeCancelStream(
+		fakeStreamCall{chunks: []string{"Four"}},
+		fakeStreamCall{chunks: []string{"Six"}},
+	)
+	var handler *ChatService
+	var canceledAfterFinish bool
+	handler = newChatService(stream, func(name string, data any) {
+		if name != eventAnswerDone {
+			return
+		}
+		canceledAfterFinish = handler.CancelTurn(1)
+	})
+
+	if err := handler.AskTurn("What is two plus two?", 1); err != nil {
+		t.Fatal(err)
+	}
+	if canceledAfterFinish {
+		t.Fatal("expected cancel after the stream returned to do nothing")
+	}
+	if err := handler.AskTurn("What is three plus three?", 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+}
+
 func TestAskRejectsEmptyQuestion(t *testing.T) {
 	stream := &fakeModelStream{chunks: []string{"Hello"}}
 	handler := newChatService(stream, func(string, any) {})
