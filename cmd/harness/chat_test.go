@@ -508,6 +508,163 @@ func TestCancelAfterStreamReturnedKeepsFinishedAnswer(t *testing.T) {
 	)
 }
 
+func TestCancelAbortsTurnWaitingForApproval(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: "touch " + marker},
+		{chunks: []string{"should not answer"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Please make a marker")
+	waitForShellRequest(t, pending)
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("canceled command ran")
+	}
+	if len(stream.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(stream.requests))
+	}
+}
+
+func TestCancelStopsRunningCommandAndAbortsTurn(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	finished := filepath.Join(dir, "finished")
+	command := "touch " + started + " && sleep 5 && touch " + finished
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"should not answer"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Run a long command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForFile(t, started)
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(finished); err == nil {
+		t.Fatal("canceled command kept running")
+	}
+	if len(stream.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(stream.requests))
+	}
+}
+
+func TestCancelWaitingForApprovalOmitsTurnFromNextRequest(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s hidden`},
+		{chunks: []string{"Six"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "What is two plus two?")
+	waitForShellRequest(t, pending)
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What is three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+}
+
+func TestCancelRunningCommandOmitsTurnFromNextRequest(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	command := "touch " + started + " && sleep 5"
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"Six"}},
+	}}
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "What is two plus two?")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForFile(t, started)
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	if err := handler.Ask("What is three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is three plus three?"},
+	)
+}
+
+func TestAskStaysInFlightWhileCommandWaitsForApproval(t *testing.T) {
+	stream := approveAndFinish(`printf %s later`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Wait for approval")
+	waitForShellRequest(t, pending)
+	select {
+	case err := <-done:
+		t.Fatalf("Ask returned while waiting for approval: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	handler.Approve()
+	waitForAsk(t, done)
+}
+
+func TestAskStaysInFlightWhileApprovedCommandRuns(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	command := "touch " + started + " && sleep 1"
+	stream := approveAndFinish(command)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Run while queued")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForFile(t, started)
+	select {
+	case err := <-done:
+		t.Fatalf("Ask returned while the command was running: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	waitForAskAfterCommand(t, done)
+}
+
+func waitForAskAfterCommand(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Ask = %v, want no error", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Ask did not return after the command finished")
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("file %s did not appear", path)
+}
+
 func TestAskQueuedSendsQuestionsAsOneRequestInOrder(t *testing.T) {
 	stream := &fakeModelStream{chunks: []string{"Eight"}}
 	handler := newChatService(stream, func(string, any) {})
