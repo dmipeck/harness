@@ -15,6 +15,10 @@ const streaming = ref(false)
 const error = ref('')
 const canSend = computed(() => question.value.trim() !== '' && !streaming.value)
 
+function waitingForAnswer(turn: Turn, index: number) {
+  return streaming.value && index === turns.value.length - 1 && turn.answer === ''
+}
+
 let stopChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
 
@@ -79,7 +83,25 @@ async function sendQuestion() {
         >
           {{ turn.question }}
         </p>
+        <div
+          v-if="waitingForAnswer(turn, index)"
+          data-chat-waiting
+          role="status"
+          aria-busy="true"
+          aria-label="Waiting for the answer"
+        >
+          <span class="sr-only">Waiting for the answer</span>
+          <div
+            class="space-y-2 animate-pulse motion-reduce:animate-none"
+            aria-hidden="true"
+          >
+            <div class="h-4 w-full rounded-md bg-muted" />
+            <div class="h-4 w-full rounded-md bg-muted" />
+            <div class="h-4 w-2/3 rounded-md bg-muted" />
+          </div>
+        </div>
         <p
+          v-else
           class="whitespace-pre-wrap text-muted-foreground"
           data-chat-answer
         >
