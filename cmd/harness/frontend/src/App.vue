@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
+import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { createSessionApi } from '@/lib/sessionApi'
+import {
+  turnsFromSessionViews,
+  type SessionInfo,
+  type SessionTraceView,
+} from '@/lib/sessions'
 
-type ShellTrace = {
-  command: string
-  approved: boolean
-  output: string
-}
+type ShellTrace = SessionTraceView
 
 type Turn = {
   question: string
@@ -17,17 +20,69 @@ type Turn = {
   traces: ShellTrace[]
 }
 
+const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
+
 const question = ref('')
 const turns = ref<Turn[]>([])
 const queued = ref<string[]>([])
 const streaming = ref(false)
 const error = ref('')
 const acceptingAnswer = ref(false)
+const sessions = ref<SessionInfo[]>([])
+const activeSessionId = ref('')
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
+const sessionBusy = computed(() => streaming.value)
 let nextTurn = 0
 let currentTurn = 0
 let canceledThisTurn = false
 let releasingQueue = false
+
+async function refreshSessions() {
+  sessions.value = await sessionApi.listSessions()
+}
+
+async function loadCurrentSession() {
+  const { info, turns: views } = await sessionApi.currentSession()
+  activeSessionId.value = info.id
+  turns.value = turnsFromSessionViews(views)
+  await refreshSessions()
+}
+
+async function createSession() {
+  if (sessionBusy.value) {
+    return
+  }
+  error.value = ''
+  queued.value = []
+  try {
+    const created = await sessionApi.createSession()
+    activeSessionId.value = created.id
+    turns.value = []
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be created.'
+  }
+}
+
+async function switchSession(id: string) {
+  if (sessionBusy.value || id === activeSessionId.value) {
+    return
+  }
+  error.value = ''
+  queued.value = []
+  try {
+    const views = await sessionApi.switchSession(id)
+    activeSessionId.value = id
+    turns.value = turnsFromSessionViews(views)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be opened.'
+  }
+}
 
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === '' && turn.pendingCommand === ''
@@ -107,6 +162,13 @@ onMounted(() => {
       current.traces.push(result)
     }
   })
+  void loadCurrentSession().catch((err) => {
+    if (error.value === '') {
+      error.value = err instanceof Error && err.message !== ''
+        ? err.message
+        : 'Sessions could not be loaded.'
+    }
+  })
 })
 
 onUnmounted(() => {
@@ -150,6 +212,9 @@ async function askQuestions(questions: string[], fromQueue = false) {
     if (current) {
       current.pendingCommand = ''
     }
+    void refreshSessions().catch(() => {
+      // Panel refresh is best-effort after a Turn finishes.
+    })
   }
 }
 
@@ -249,7 +314,15 @@ function submitForm() {
 </script>
 
 <template>
-  <div class="flex h-screen flex-col bg-background text-foreground">
+  <div class="flex h-screen bg-background text-foreground">
+    <SessionPanel
+      :sessions="sessions"
+      :active-id="activeSessionId"
+      :disabled="sessionBusy"
+      @create="createSession"
+      @switch="switchSession"
+    />
+    <div class="flex min-w-0 flex-1 flex-col">
     <div
       class="flex-1 overflow-y-auto px-4 py-6"
       data-chat-transcript
@@ -404,5 +477,6 @@ function submitForm() {
         </Button>
       </div>
     </form>
+    </div>
   </div>
 </template>
