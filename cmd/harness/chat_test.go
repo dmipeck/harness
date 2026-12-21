@@ -7,11 +7,298 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestShellRequestAppearsBeforeCommandRuns(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	command := "touch " + marker
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"done"}},
+	}}
+	pending := make(chan string, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventShellRequest {
+			return
+		}
+		req, ok := data.(shellRequestEvent)
+		if !ok {
+			t.Errorf("shell request data type %T, want shellRequestEvent", data)
+			return
+		}
+		pending <- req.Command
+	})
+
+	done := startAsk(handler, "Please make a marker")
+	var seen string
+	select {
+	case seen = <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+	if seen != command {
+		t.Fatalf("pending command = %q, want %q", seen, command)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran before it was approved")
+	}
+	handler.Approve()
+	waitForAsk(t, done)
+}
+
+func TestApproveRunsCommandAndReturnsOutputToModel(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s approved-output`},
+		{chunks: []string{"done"}},
+	}}
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+
+	done := startAsk(handler, "Print the approval marker")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	got := toolResultContent(t, stream.requests[1])
+	if got != "approved-output" {
+		t.Fatalf("tool result = %q, want approved-output", got)
+	}
+}
+
+func TestCompoundAndUnparseableCommandsStillAsk(t *testing.T) {
+	for _, command := range []string{
+		`printf one && printf two`,
+		`this is not valid $((`,
+	} {
+		stream := approveAndFinish(command)
+		var seen string
+		pending := make(chan string, 1)
+		handler := newChatService(stream, func(name string, data any) {
+			if name != eventShellRequest {
+				return
+			}
+			req := data.(shellRequestEvent)
+			pending <- req.Command
+		})
+
+		done := startAsk(handler, "Run this")
+		select {
+		case seen = <-pending:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("command %q did not ask", command)
+		}
+		if seen != command {
+			t.Fatalf("pending command = %q, want %q", seen, command)
+		}
+		handler.Reject()
+		waitForAsk(t, done)
+	}
+}
+
+func TestSeveralApprovedCommandsRunUntilFinalAnswer(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s one`},
+		{command: `printf %s two`},
+		{chunks: []string{"both ran"}},
+	}}
+	pending := make(chan struct{}, 2)
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+
+	done := startAsk(handler, "Run two commands")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(stream.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 3", len(stream.requests))
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != "one" {
+		t.Fatalf("first tool result = %q, want one", got)
+	}
+	if got := toolResultContent(t, stream.requests[2]); got != "two" {
+		t.Fatalf("second tool result = %q, want two", got)
+	}
+	if got := strings.Join(chunks, ""); got != "both ran" {
+		t.Fatalf("final answer = %q, want both ran", got)
+	}
+}
+
+func TestShellOutputIsCappedAt32KiB(t *testing.T) {
+	stream := approveAndFinish(`dd if=/dev/zero bs=1024 count=40 status=none | tr '\0' 'a'`)
+	var result shellResultEvent
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellResult {
+			result = data.(shellResultEvent)
+		}
+	})
+
+	done := startAsk(handler, "Print a lot")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(result.Output) != shellOutputCap {
+		t.Fatalf("window output length = %d, want %d", len(result.Output), shellOutputCap)
+	}
+	got := toolResultContent(t, stream.requests[1])
+	if len(got) != shellOutputCap {
+		t.Fatalf("model tool result length = %d, want %d", len(got), shellOutputCap)
+	}
+}
+
+func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: "touch " + marker},
+		{chunks: []string{"I will skip that command."}},
+	}}
+	pending := make(chan struct{}, 1)
+	var chunks []string
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventAnswerChunk {
+			chunks = append(chunks, data.(string))
+		}
+	})
+
+	done := startAsk(handler, "Please make a marker")
+	waitForShellRequest(t, pending)
+	handler.Reject()
+	waitForAsk(t, done)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("rejected command ran")
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != shellRejected {
+		t.Fatalf("tool result = %q, want %q", got, shellRejected)
+	}
+	if got := strings.Join(chunks, ""); got != "I will skip that command." {
+		t.Fatalf("continued answer = %q, want I will skip that command.", got)
+	}
+}
+
+func TestApprovedCommandUsesWorkspaceAsWorkingDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	t.Chdir(workspace)
+	stream := approveAndFinish(`pwd`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Where are we?")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	got := strings.TrimSpace(toolResultContent(t, stream.requests[1]))
+	want, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotResolved != want {
+		t.Fatalf("command cwd = %q, want Workspace %q", gotResolved, want)
+	}
+}
+
+func TestApprovedCommandSeesStdinEOF(t *testing.T) {
+	stream := approveAndFinish(`cat`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Read stdin")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if got := toolResultContent(t, stream.requests[1]); got != "" {
+		t.Fatalf("stdin-reading command output = %q, want empty EOF", got)
+	}
+}
+
+func TestApprovedCommandInheritsHostEnvironment(t *testing.T) {
+	t.Setenv("HARNESS_SHELL_MARKER", "from-host")
+	stream := approveAndFinish(`printf %s "$HARNESS_SHELL_MARKER"`)
+	handler, pending := chatWaitingForShell(stream)
+
+	done := startAsk(handler, "Print the host marker")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if got := toolResultContent(t, stream.requests[1]); got != "from-host" {
+		t.Fatalf("inherited environment = %q, want from-host", got)
+	}
+}
+
+func approveAndFinish(command string) *fakeToolStream {
+	return &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"done"}},
+	}}
+}
+
+func chatWaitingForShell(stream modelStream) (*ChatService, <-chan struct{}) {
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	return handler, pending
+}
+
+func waitForShellRequest(t *testing.T, pending <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+}
+
+func toolResultContent(t *testing.T, messages []chatMessage) string {
+	t.Helper()
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "tool" {
+			return messages[i].Content
+		}
+	}
+	t.Fatalf("follow-up request missing tool result: %#v", messages)
+	return ""
+}
 
 func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
 	stream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
@@ -541,6 +828,105 @@ func TestAskIncludesEarlierQuestionAndAnswerOnSecondQuestion(t *testing.T) {
 	)
 }
 
+func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
+	var gotTools []openAITool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		gotTools = req.Tools
+		writeOpenAISSE(w, "Hello")
+	}))
+	t.Cleanup(server.Close)
+
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotTools) != 1 {
+		t.Fatalf("tools = %#v, want one shell tool", gotTools)
+	}
+	if gotTools[0].Type != "function" || gotTools[0].Function.Name != "shell" {
+		t.Fatalf("tool = %#v, want function shell", gotTools[0])
+	}
+	if _, ok := gotTools[0].Function.Parameters.Properties["command"]; !ok {
+		t.Fatalf("shell parameters = %#v, want command string", gotTools[0].Function.Parameters)
+	}
+}
+
+func TestOpenAIStreamedToolCallAssemblesCommandAndReturnsResult(t *testing.T) {
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			writeOpenAIToolCallSSE(w, "call_1", `{"comm`, `and":"printf %s assembled"}`)
+			return
+		}
+		writeOpenAISSE(w, "done")
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan string, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, data any) {
+		if name != eventShellRequest {
+			return
+		}
+		pending <- data.(shellRequestEvent).Command
+	})
+	done := startAsk(handler, "Print the assembled command")
+	var command string
+	select {
+	case command = <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+	if command != "printf %s assembled" {
+		t.Fatalf("assembled command = %q, want printf %%s assembled", command)
+	}
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	got := openAIToolResult(t, requests[1].Messages)
+	if got != "assembled" {
+		t.Fatalf("follow-up tool result = %q, want assembled", got)
+	}
+}
+
+func TestOpenAIFollowUpCarriesRejection(t *testing.T) {
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			writeOpenAIToolCallSSE(w, "call_reject", `{"command":"printf %s nope"}`)
+			return
+		}
+		writeOpenAISSE(w, "skipped")
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan struct{}, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	done := startAsk(handler, "Do not run that")
+	waitForShellRequest(t, pending)
+	handler.Reject()
+	waitForAsk(t, done)
+
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	got := openAIToolResult(t, requests[1].Messages)
+	if got != shellRejected {
+		t.Fatalf("follow-up tool result = %q, want %q", got, shellRejected)
+	}
+}
+
 func TestAskStreamsOpenAICompatibleAnswer(t *testing.T) {
 	var gotAuth, gotModel, gotQuestion string
 	var gotStream bool
@@ -618,14 +1004,38 @@ func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
 }
 
 type openAIChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string              `json:"role"`
+	Content    string              `json:"content"`
+	ToolCallID string              `json:"tool_call_id"`
+	ToolCalls  []openAIToolCallMsg `json:"tool_calls"`
+}
+
+type openAIToolCallMsg struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type openAITool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name       string `json:"name"`
+		Parameters struct {
+			Type       string                    `json:"type"`
+			Properties map[string]map[string]any `json:"properties"`
+			Required   []string                  `json:"required"`
+		} `json:"parameters"`
+	} `json:"function"`
 }
 
 type openAIChatRequest struct {
 	Model    string              `json:"model"`
 	Stream   bool                `json:"stream"`
 	Messages []openAIChatMessage `json:"messages"`
+	Tools    []openAITool        `json:"tools"`
 }
 
 func decodeOpenAIChatRequest(t *testing.T, r *http.Request) openAIChatRequest {
@@ -648,6 +1058,45 @@ func writeOpenAISSE(w http.ResponseWriter, chunks ...string) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+chunk+"\"}}]}\n\n")
 	}
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func writeOpenAIToolCallSSE(w http.ResponseWriter, id string, argumentChunks ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	writeOpenAIToolDelta(w, id, "shell", "")
+	for _, chunk := range argumentChunks {
+		writeOpenAIToolDelta(w, "", "", chunk)
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func writeOpenAIToolDelta(w http.ResponseWriter, id, name, arguments string) {
+	payload, _ := json.Marshal(map[string]any{
+		"choices": []map[string]any{{
+			"delta": map[string]any{
+				"tool_calls": []map[string]any{{
+					"index": 0,
+					"id":    id,
+					"type":  "function",
+					"function": map[string]any{
+						"name":      name,
+						"arguments": arguments,
+					},
+				}},
+			},
+		}},
+	})
+	_, _ = io.WriteString(w, "data: "+string(payload)+"\n\n")
+}
+
+func openAIToolResult(t *testing.T, messages []openAIChatMessage) string {
+	t.Helper()
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "tool" {
+			return messages[i].Content
+		}
+	}
+	t.Fatalf("follow-up request missing tool result: %#v", messages)
+	return ""
 }
 
 func chatMessagesFromOpenAI(messages []openAIChatMessage) []chatMessage {
@@ -675,15 +1124,15 @@ type fakeModelStream struct {
 	requests [][]chatMessage
 }
 
-func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	f.requests = append(f.requests, copied)
 	for _, chunk := range f.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
-	return nil
+	return modelTurn{}, nil
 }
 
 type fakeStreamStep struct {
@@ -764,7 +1213,7 @@ func (s *fakeCancelStream) aborted() bool {
 	return s.canceled
 }
 
-func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.mu.Lock()
 	s.requests = append(s.requests, copied)
@@ -772,12 +1221,12 @@ func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, o
 	s.next++
 	s.mu.Unlock()
 	if next >= len(s.calls) {
-		return errors.New("unexpected extra provider call")
+		return modelTurn{}, errors.New("unexpected extra provider call")
 	}
 	call := s.calls[next]
 	for _, chunk := range call.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
 	if call.waitForCancel {
@@ -787,25 +1236,59 @@ func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, o
 		s.canceled = true
 		s.mu.Unlock()
 		if call.returnNilOnCancel {
-			return nil
+			return modelTurn{}, nil
 		}
-		return ctx.Err()
+		return modelTurn{}, ctx.Err()
 	}
-	return call.err
+	return modelTurn{}, call.err
 }
 
-func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.requests = append(s.requests, copied)
 	if s.next >= len(s.steps) {
-		return errors.New("unexpected extra provider call")
+		return modelTurn{}, errors.New("unexpected extra provider call")
 	}
 	step := s.steps[s.next]
 	s.next++
 	for _, chunk := range step.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
-	return step.err
+	return modelTurn{}, step.err
+}
+
+type fakeToolStep struct {
+	chunks  []string
+	command string
+	err     error
+}
+
+type fakeToolStream struct {
+	steps    []fakeToolStep
+	next     int
+	requests [][]chatMessage
+}
+
+func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+	copied := append([]chatMessage(nil), messages...)
+	s.requests = append(s.requests, copied)
+	if s.next >= len(s.steps) {
+		return modelTurn{}, errors.New("unexpected extra provider call")
+	}
+	step := s.steps[s.next]
+	s.next++
+	for _, chunk := range step.chunks {
+		if err := onChunk(chunk); err != nil {
+			return modelTurn{}, err
+		}
+	}
+	if step.err != nil {
+		return modelTurn{}, step.err
+	}
+	if step.command != "" {
+		return modelTurn{Tool: &toolRequest{ID: "call_shell", Name: shellToolName, Command: step.command}}, nil
+	}
+	return modelTurn{}, nil
 }

@@ -11,19 +11,64 @@ const (
 	eventAnswerChunk   = "chat:answer-chunk"
 	eventAnswerDone    = "chat:answer-done"
 	eventProviderError = "chat:provider-error"
+	eventShellRequest  = "chat:shell-request"
+	eventShellResult   = "chat:shell-result"
+
+	shellToolName  = "shell"
+	shellRejected  = "The command was rejected."
+	shellOutputCap = 32 * 1024
 )
 
 var errEmptyAnswer = errors.New("The answer was empty")
 
 // chatMessage is one provider message built from this window's transcript.
 type chatMessage struct {
-	Role    string
-	Content string
+	Role       string
+	Content    string
+	ToolCallID string
+	ToolCalls  []toolCall
 }
+
+type toolCall struct {
+	ID      string
+	Name    string
+	Command string
+}
+
+type toolRequest struct {
+	ID      string
+	Name    string
+	Command string
+}
+
+// modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
+type modelTurn struct {
+	Tool *toolRequest
+}
+
+// shellRequestEvent is the pending command the window shows before it runs.
+type shellRequestEvent struct {
+	Command string `json:"command"`
+}
+
+// shellResultEvent is the approved or rejected command kept in the transcript.
+type shellResultEvent struct {
+	Command  string `json:"command"`
+	Approved bool   `json:"approved"`
+	Output   string `json:"output"`
+}
+
+type commandDecision int
+
+const (
+	decisionNone commandDecision = iota
+	decisionApprove
+	decisionReject
+)
 
 // modelStream is the provider boundary the chat handler reads answer text from.
 type modelStream interface {
-	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error
+	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error)
 }
 
 // chatTurn is one question and the answer text kept for this window.
@@ -45,6 +90,7 @@ type ChatService struct {
 	finishedTurn   int
 	askRunning     bool
 	streamReturned bool
+	pending        chan commandDecision
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -130,17 +176,50 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 
 	var answer strings.Builder
-	err := s.stream.Stream(ctx, messages, func(chunk string) error {
-		answer.WriteString(chunk)
-		s.emit(eventAnswerChunk, chunk)
-		return nil
-	})
+	var err error
+	for {
+		var outcome modelTurn
+		outcome, err = s.stream.Stream(ctx, messages, func(chunk string) error {
+			answer.WriteString(chunk)
+			s.emit(eventAnswerChunk, chunk)
+			return nil
+		})
+		if err != nil {
+			break
+		}
+		s.mu.Lock()
+		wasCanceled := s.canceledTurn == turn
+		s.mu.Unlock()
+		if wasCanceled {
+			break
+		}
+		if outcome.Tool == nil {
+			break
+		}
+		result, continued := s.awaitShell(ctx, turn, outcome.Tool)
+		if !continued {
+			break
+		}
+		callID := outcome.Tool.ID
+		if callID == "" {
+			callID = "call_shell"
+		}
+		messages = append(messages,
+			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+				ID:      callID,
+				Name:    shellToolName,
+				Command: outcome.Tool.Command,
+			}}},
+			chatMessage{Role: "tool", Content: result, ToolCallID: callID},
+		)
+	}
 
 	s.mu.Lock()
 	s.streamReturned = true
 	wasCanceled := s.canceledTurn == turn
 	s.cancel = nil
 	s.askRunning = false
+	s.pending = nil
 	if !wasCanceled && err == nil {
 		if strings.TrimSpace(answer.String()) == "" {
 			err = errEmptyAnswer
@@ -207,6 +286,67 @@ func (s *ChatService) CancelTurn(turn int) bool {
 		s.cancel()
 	}
 	return true
+}
+
+// Approve runs the pending shell command and continues the turn.
+func (s *ChatService) Approve() {
+	s.decide(decisionApprove)
+}
+
+// Reject skips the pending shell command and continues the turn.
+func (s *ChatService) Reject() {
+	s.decide(decisionReject)
+}
+
+func (s *ChatService) decide(decision commandDecision) {
+	s.mu.Lock()
+	pending := s.pending
+	s.mu.Unlock()
+	if pending == nil {
+		return
+	}
+	select {
+	case pending <- decision:
+	default:
+	}
+}
+
+func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (string, bool) {
+	pending := make(chan commandDecision, 1)
+	s.mu.Lock()
+	s.pending = pending
+	s.mu.Unlock()
+	s.emit(eventShellRequest, shellRequestEvent{Command: tool.Command})
+
+	var decision commandDecision
+	select {
+	case decision = <-pending:
+	case <-ctx.Done():
+		s.mu.Lock()
+		s.pending = nil
+		s.mu.Unlock()
+		return "", false
+	}
+
+	s.mu.Lock()
+	s.pending = nil
+	wasCanceled := s.canceledTurn == turn
+	s.mu.Unlock()
+	if wasCanceled {
+		return "", false
+	}
+
+	approved := decision == decisionApprove
+	output := shellRejected
+	if approved {
+		output = runHostShell(tool.Command, defaultWorkspace())
+	}
+	s.emit(eventShellResult, shellResultEvent{
+		Command:  tool.Command,
+		Approved: approved,
+		Output:   output,
+	})
+	return output, true
 }
 
 func transcriptMessages(turns []chatTurn) []chatMessage {

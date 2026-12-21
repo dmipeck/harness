@@ -4,9 +4,17 @@ import { Call, Events } from '@wailsio/runtime'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
+type ShellTrace = {
+  command: string
+  approved: boolean
+  output: string
+}
+
 type Turn = {
   question: string
   answer: string
+  pendingCommand: string
+  traces: ShellTrace[]
 }
 
 const question = ref('')
@@ -22,11 +30,45 @@ let canceledThisTurn = false
 let releasingQueue = false
 
 function waitingForAnswer(turn: Turn, index: number) {
-  return streaming.value && index === turns.value.length - 1 && turn.answer === ''
+  return streaming.value && index === turns.value.length - 1 && turn.answer === '' && turn.pendingCommand === ''
+}
+
+function shellCommand(data: unknown) {
+  if (data && typeof data === 'object' && 'Command' in data) {
+    const command = (data as { Command?: unknown }).Command
+    return typeof command === 'string' ? command : ''
+  }
+  if (data && typeof data === 'object' && 'command' in data) {
+    const command = (data as { command?: unknown }).command
+    return typeof command === 'string' ? command : ''
+  }
+  return ''
+}
+
+function shellResult(data: unknown): ShellTrace | null {
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+  const value = data as Record<string, unknown>
+  const command = typeof value.Command === 'string'
+    ? value.Command
+    : typeof value.command === 'string' ? value.command : ''
+  const output = typeof value.Output === 'string'
+    ? value.Output
+    : typeof value.output === 'string' ? value.output : ''
+  const approved = typeof value.Approved === 'boolean'
+    ? value.Approved
+    : typeof value.approved === 'boolean' ? value.approved : false
+  if (command === '') {
+    return null
+  }
+  return { command, approved, output }
 }
 
 let stopChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
+let stopShellRequest: (() => void) | undefined
+let stopShellResult: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
@@ -51,11 +93,27 @@ onMounted(() => {
       }
     }
   })
+  stopShellRequest = Events.On('chat:shell-request', (event) => {
+    const current = turns.value[turns.value.length - 1]
+    if (current) {
+      current.pendingCommand = shellCommand(event.data)
+    }
+  })
+  stopShellResult = Events.On('chat:shell-result', (event) => {
+    const current = turns.value[turns.value.length - 1]
+    const result = shellResult(event.data)
+    if (current && result) {
+      current.pendingCommand = ''
+      current.traces.push(result)
+    }
+  })
 })
 
 onUnmounted(() => {
   stopChunk?.()
   stopError?.()
+  stopShellRequest?.()
+  stopShellResult?.()
 })
 
 function removeQueued(index: number) {
@@ -64,7 +122,7 @@ function removeQueued(index: number) {
 
 async function askQuestions(questions: string[], fromQueue = false) {
   const text = questions.join('\n')
-  turns.value.push({ question: text, answer: '' })
+  turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
@@ -122,6 +180,22 @@ async function sendQuestion() {
   question.value = ''
   await askQuestions([text])
   await afterTurn()
+}
+
+async function approveCommand() {
+  try {
+    await Call.ByName('main.ChatService.Approve')
+  } catch {
+    // Approval is silent if the pending command is already gone.
+  }
+}
+
+async function rejectCommand() {
+  try {
+    await Call.ByName('main.ChatService.Reject')
+  } catch {
+    // Rejection is silent if the pending command is already gone.
+  }
 }
 
 async function cancelAnswer() {
@@ -185,6 +259,58 @@ function submitForm() {
           {{ turn.question }}
         </p>
         <div
+          v-for="(trace, traceIndex) in turn.traces"
+          :key="traceIndex"
+          class="space-y-2"
+          data-chat-shell-trace
+        >
+          <p class="whitespace-pre-wrap font-mono text-sm">
+            {{ trace.command }}
+          </p>
+          <p
+            v-if="!trace.approved"
+            class="text-sm text-muted-foreground"
+          >
+            Rejected
+          </p>
+          <details
+            v-else
+            class="rounded-md border border-border px-3 py-2"
+            data-chat-shell-output
+          >
+            <summary class="cursor-pointer text-sm">
+              Command output
+            </summary>
+            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
+          </details>
+        </div>
+        <div
+          v-if="turn.pendingCommand"
+          class="space-y-2 rounded-md border border-border px-3 py-2"
+          data-chat-shell-request
+        >
+          <p class="whitespace-pre-wrap font-mono text-sm">
+            {{ turn.pendingCommand }}
+          </p>
+          <div class="flex gap-2">
+            <Button
+              type="button"
+              data-chat-approve
+              @click="approveCommand"
+            >
+              Approve
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-chat-reject
+              @click="rejectCommand"
+            >
+              Reject
+            </Button>
+          </div>
+        </div>
+        <div
           v-if="waitingForAnswer(turn, index)"
           data-chat-waiting
           role="status"
@@ -202,7 +328,7 @@ function submitForm() {
           </div>
         </div>
         <p
-          v-else
+          v-else-if="turn.answer !== ''"
           class="whitespace-pre-wrap text-muted-foreground"
           data-chat-answer
         >
