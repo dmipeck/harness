@@ -221,6 +221,69 @@ func TestCancelAfterStreamReturnedKeepsFinishedAnswer(t *testing.T) {
 	)
 }
 
+func TestAskQueuedSendsQuestionsAsOneRequestInOrder(t *testing.T) {
+	stream := &fakeModelStream{chunks: []string{"Eight"}}
+	handler := newChatService(stream, func(string, any) {})
+
+	if err := handler.AskQueued([]string{"What is two plus two?", "And three plus three?"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[0],
+		chatMessage{Role: "user", Content: "What is two plus two?\nAnd three plus three?"},
+	)
+	if len(handler.transcript) != 1 {
+		t.Fatalf("transcript turns = %d, want 1", len(handler.transcript))
+	}
+	if handler.transcript[0].Question != "What is two plus two?\nAnd three plus three?" || handler.transcript[0].Answer != "Eight" {
+		t.Fatalf("queued turn = %#v, want one combined question and one answer", handler.transcript[0])
+	}
+}
+
+func TestAskQueuedIncludesEarlierFinishedTurn(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{chunks: []string{"Four"}},
+			{chunks: []string{"Ten"}},
+		},
+	}
+	handler := newChatService(stream, func(string, any) {})
+
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.AskQueued([]string{"And three plus three?", "And four plus four?"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "And three plus three?\nAnd four plus four?"},
+	)
+	if len(handler.transcript) != 2 {
+		t.Fatalf("transcript turns = %d, want 2", len(handler.transcript))
+	}
+	if handler.transcript[1].Answer != "Ten" {
+		t.Fatalf("queued answer = %q, want Ten", handler.transcript[1].Answer)
+	}
+}
+
+func TestAskQueuedRejectsEmptyQuestions(t *testing.T) {
+	stream := &fakeModelStream{chunks: []string{"Hello"}}
+	handler := newChatService(stream, func(string, any) {})
+	if err := handler.AskQueued([]string{"  ", ""}); err == nil {
+		t.Fatal("expected empty queued questions to be rejected")
+	}
+	if len(stream.requests) != 0 {
+		t.Fatalf("provider requests = %d, want 0", len(stream.requests))
+	}
+}
+
 func TestAskRejectsEmptyQuestion(t *testing.T) {
 	stream := &fakeModelStream{chunks: []string{"Hello"}}
 	handler := newChatService(stream, func(string, any) {})
