@@ -27,7 +27,7 @@ func newOpenAIStream(baseURL, model, apiKey string) *openAIStream {
 	}
 }
 
-func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	payloadMessages := make([]map[string]string, 0, len(messages))
 	for _, message := range messages {
 		payloadMessages = append(payloadMessages, map[string]string{
@@ -41,12 +41,12 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		"messages": payloadMessages,
 	})
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if s.apiKey != "" {
@@ -55,18 +55,18 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return modelTurn{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("provider status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return modelTurn{}, fmt.Errorf("provider status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
@@ -74,7 +74,7 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
-			return nil
+			return modelTurn{}, nil
 		}
 		var chunk struct {
 			Choices []struct {
@@ -84,17 +84,17 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return fmt.Errorf("decode stream chunk: %w", err)
+			return modelTurn{}, fmt.Errorf("decode stream chunk: %w", err)
 		}
 		if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Content == "" {
 			continue
 		}
 		if err := onChunk(chunk.Choices[0].Delta.Content); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return modelTurn{}, err
 	}
-	return scanner.Err()
+	return modelTurn{}, scanner.Err()
 }

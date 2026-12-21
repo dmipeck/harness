@@ -7,11 +7,50 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestShellRequestAppearsBeforeCommandRuns(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	command := "touch " + marker
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"done"}},
+	}}
+	pending := make(chan string, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name != eventShellRequest {
+			return
+		}
+		req, ok := data.(shellRequestEvent)
+		if !ok {
+			t.Errorf("shell request data type %T, want shellRequestEvent", data)
+			return
+		}
+		pending <- req.Command
+	})
+
+	done := startAsk(handler, "Please make a marker")
+	var seen string
+	select {
+	case seen = <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+	if seen != command {
+		t.Fatalf("pending command = %q, want %q", seen, command)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran before it was approved")
+	}
+	handler.Approve()
+	waitForAsk(t, done)
+}
 
 func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
 	stream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
@@ -675,15 +714,15 @@ type fakeModelStream struct {
 	requests [][]chatMessage
 }
 
-func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	f.requests = append(f.requests, copied)
 	for _, chunk := range f.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
-	return nil
+	return modelTurn{}, nil
 }
 
 type fakeStreamStep struct {
@@ -764,7 +803,7 @@ func (s *fakeCancelStream) aborted() bool {
 	return s.canceled
 }
 
-func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.mu.Lock()
 	s.requests = append(s.requests, copied)
@@ -772,12 +811,12 @@ func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, o
 	s.next++
 	s.mu.Unlock()
 	if next >= len(s.calls) {
-		return errors.New("unexpected extra provider call")
+		return modelTurn{}, errors.New("unexpected extra provider call")
 	}
 	call := s.calls[next]
 	for _, chunk := range call.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
 	if call.waitForCancel {
@@ -787,25 +826,59 @@ func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, o
 		s.canceled = true
 		s.mu.Unlock()
 		if call.returnNilOnCancel {
-			return nil
+			return modelTurn{}, nil
 		}
-		return ctx.Err()
+		return modelTurn{}, ctx.Err()
 	}
-	return call.err
+	return modelTurn{}, call.err
 }
 
-func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) error {
+func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.requests = append(s.requests, copied)
 	if s.next >= len(s.steps) {
-		return errors.New("unexpected extra provider call")
+		return modelTurn{}, errors.New("unexpected extra provider call")
 	}
 	step := s.steps[s.next]
 	s.next++
 	for _, chunk := range step.chunks {
 		if err := onChunk(chunk); err != nil {
-			return err
+			return modelTurn{}, err
 		}
 	}
-	return step.err
+	return modelTurn{}, step.err
+}
+
+type fakeToolStep struct {
+	chunks  []string
+	command string
+	err     error
+}
+
+type fakeToolStream struct {
+	steps    []fakeToolStep
+	next     int
+	requests [][]chatMessage
+}
+
+func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+	copied := append([]chatMessage(nil), messages...)
+	s.requests = append(s.requests, copied)
+	if s.next >= len(s.steps) {
+		return modelTurn{}, errors.New("unexpected extra provider call")
+	}
+	step := s.steps[s.next]
+	s.next++
+	for _, chunk := range step.chunks {
+		if err := onChunk(chunk); err != nil {
+			return modelTurn{}, err
+		}
+	}
+	if step.err != nil {
+		return modelTurn{}, step.err
+	}
+	if step.command != "" {
+		return modelTurn{Tool: &toolRequest{ID: "call_shell", Name: shellToolName, Command: step.command}}, nil
+	}
+	return modelTurn{}, nil
 }
