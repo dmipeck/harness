@@ -9,6 +9,7 @@ func runApp(cfg appConfig) error {
 		application.Get().Event.Emit(name, data)
 	})
 	chat.workspace = cfg.Workspace
+	chat.commandTimeout = cfg.CommandTimeout
 	app := application.New(application.Options{
 		Name:        "Harness",
 		Description: "A Wails chat window",

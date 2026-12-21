@@ -7,29 +7,57 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // runHostShell is a temporary unsandboxed runner. The sandboxing spec replaces it later.
 // It starts /bin/sh -c with one command string, uses workspace as cwd, inherits the host
-// environment, closes stdin, and returns combined output capped at 32 KiB.
-// Canceling ctx stops the command and its process group.
-func runHostShell(ctx context.Context, command, workspace string) string {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+// environment, closes stdin, applies an optional timeout, and returns combined output capped at 32 KiB.
+// Canceling ctx or reaching the timeout stops the command and its process group.
+func runHostShell(ctx context.Context, command, workspace string, timeout time.Duration) string {
+	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = workspace
 	cmd.Env = os.Environ()
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
 	var buf cappedBuffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
-	_ = cmd.Run()
-	return buf.String()
+	if err := cmd.Start(); err != nil {
+		return buf.String()
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+
+	var timeoutC <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutC = timer.C
+	}
+
+	select {
+	case <-done:
+		return buf.String()
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		<-done
+		return buf.String()
+	case <-timeoutC:
+		killProcessGroup(cmd)
+		<-done
+		return shellTimedOut
+	}
+}
+
+func killProcessGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
 
 func workspaceMissing(path string) bool {
