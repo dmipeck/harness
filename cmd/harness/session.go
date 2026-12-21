@@ -59,21 +59,51 @@ func (s *ChatService) useSessionStore(root, workspace string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessionRoot = root
+	s.openWorkspaceLocked(workspace)
+}
+
+// CurrentWorkspace returns the Workspace path Sessions and Tools are scoped to.
+func (s *ChatService) CurrentWorkspace() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspace
+}
+
+// SetWorkspace switches the open Workspace. It opens that Workspace’s latest Session
+// (or a new empty Session if none) and leaves other Workspaces’ Sessions on disk.
+func (s *ChatService) SetWorkspace(workspace string) (SessionInfo, []SessionTurnView, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(workspace))
+	if cleaned == "" || cleaned == "." {
+		return SessionInfo{}, nil, errors.New("Workspace must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cleaned == s.workspace && s.sessionID != "" {
+		return SessionInfo{ID: s.sessionID, Title: s.title}, turnViews(s.transcript), nil
+	}
+	info := s.openWorkspaceLocked(cleaned)
+	return info, turnViews(s.transcript), nil
+}
+
+func (s *ChatService) openWorkspaceLocked(workspace string) SessionInfo {
 	s.workspace = workspace
 	s.sessions = map[string]*sessionEntry{}
 	s.sessionID = ""
 	s.title = ""
 	s.transcript = nil
 
-	latest, err := loadLatestSession(root, workspace)
+	if s.sessionRoot == "" {
+		return s.openNewSessionLocked()
+	}
+	latest, err := loadLatestSession(s.sessionRoot, workspace)
 	if err != nil || latest == nil {
-		s.openNewSessionLocked()
-		return
+		return s.openNewSessionLocked()
 	}
 	s.sessions[latest.ID] = latest
 	s.sessionID = latest.ID
 	s.title = latest.Title
 	s.transcript = append([]chatTurn(nil), latest.Turns...)
+	return SessionInfo{ID: s.sessionID, Title: s.title}
 }
 
 // CreateSession opens a new empty Session for the current Workspace. No file until a Turn finishes.

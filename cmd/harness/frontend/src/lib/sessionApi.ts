@@ -16,6 +16,8 @@ export type SessionApi = {
   switchSession: (id: string) => Promise<SessionTurnView[]>
   renameSession: (id: string, title: string) => Promise<SessionInfo>
   deleteSession: (id: string) => Promise<void>
+  currentWorkspace: () => Promise<string>
+  setWorkspace: (workspace: string) => Promise<{ info: SessionInfo; turns: SessionTurnView[] }>
 }
 
 export function createSessionApi(call: SessionCall): SessionApi {
@@ -45,6 +47,13 @@ export function createSessionApi(call: SessionCall): SessionApi {
     },
     async deleteSession(id: string) {
       await call('main.ChatService.DeleteSession', id)
+    },
+    async currentWorkspace() {
+      const value = await call('main.ChatService.CurrentWorkspace')
+      return typeof value === 'string' ? value : ''
+    },
+    async setWorkspace(workspace: string) {
+      return parseCurrentSession(await call('main.ChatService.SetWorkspace', workspace))
     },
   }
 }

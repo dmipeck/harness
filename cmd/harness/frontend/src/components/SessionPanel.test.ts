@@ -12,12 +12,14 @@ describe('SessionPanel', () => {
         ],
         activeId: 'a',
         disabled: false,
+        workspace: '/tmp/project',
       },
     })
 
     expect(wrapper.find('[data-session-panel]').exists()).toBe(true)
     expect(wrapper.find('[data-session-store="local"]').exists()).toBe(true)
     expect(wrapper.find('[data-session-create]').exists()).toBe(true)
+    expect(wrapper.find('[data-workspace-picker]').exists()).toBe(true)
     const items = wrapper.findAll('[data-session-item]')
     expect(items).toHaveLength(2)
     expect(items[0].text()).toContain('First question')
@@ -27,12 +29,13 @@ describe('SessionPanel', () => {
     )
   })
 
-  it('emits create and switch hooks', async () => {
+  it('emits create, switch, and workspace hooks', async () => {
     const wrapper = mount(SessionPanel, {
       props: {
         sessions: [{ id: 'a', title: 'One' }, { id: 'b', title: 'Two' }],
         activeId: 'a',
         disabled: false,
+        workspace: '/tmp/project-a',
       },
     })
 
@@ -41,6 +44,10 @@ describe('SessionPanel', () => {
 
     await wrapper.find('[data-session-item="b"] button').trigger('click')
     expect(wrapper.emitted('switch')).toEqual([['b']])
+
+    await wrapper.find('[data-workspace-path]').setValue('/tmp/project-b')
+    await wrapper.find('[data-workspace-picker]').trigger('submit')
+    expect(wrapper.emitted('workspace')).toEqual([['/tmp/project-b']])
   })
 
   it('emits rename with the edited Session title', async () => {
@@ -49,6 +56,7 @@ describe('SessionPanel', () => {
         sessions: [{ id: 'a', title: 'First question' }],
         activeId: 'a',
         disabled: false,
+        workspace: '/tmp/project',
       },
     })
 
@@ -69,6 +77,7 @@ describe('SessionPanel', () => {
         ],
         activeId: 'a',
         disabled: false,
+        workspace: '/tmp/project',
       },
     })
 

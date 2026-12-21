@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { sessionLabel, type SessionInfo } from '@/lib/sessions'
 
-defineProps<{
+const props = defineProps<{
   sessions: SessionInfo[]
   activeId: string
   disabled: boolean
+  workspace: string
 }>()
 
 const emit = defineEmits<{
@@ -14,10 +15,18 @@ const emit = defineEmits<{
   switch: [id: string]
   rename: [id: string, title: string]
   delete: [id: string]
+  workspace: [path: string]
 }>()
 
 const renamingId = ref('')
 const renameDraft = ref('')
+const workspaceDraft = ref(props.workspace)
+watch(
+  () => props.workspace,
+  (value) => {
+    workspaceDraft.value = value
+  },
+)
 
 async function startRename(session: SessionInfo) {
   renamingId.value = session.id
@@ -53,6 +62,14 @@ function onRenameKeydown(event: KeyboardEvent, id: string) {
     event.preventDefault()
     cancelRename()
   }
+}
+
+function applyWorkspace() {
+  const path = workspaceDraft.value.trim()
+  if (path === '' || path === props.workspace) {
+    return
+  }
+  emit('workspace', path)
 }
 </script>
 
@@ -153,5 +170,33 @@ function onRenameKeydown(event: KeyboardEvent, id: string) {
         </li>
       </ul>
     </div>
+    <form
+      class="space-y-2 border-t border-sidebar-border px-3 py-3"
+      data-workspace-picker
+      @submit.prevent="applyWorkspace"
+    >
+      <label class="block text-xs font-medium text-muted-foreground" for="workspace-path">
+        Workspace
+      </label>
+      <input
+        id="workspace-path"
+        v-model="workspaceDraft"
+        type="text"
+        class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs"
+        data-workspace-path
+        :disabled="disabled"
+        autocomplete="off"
+      >
+      <Button
+        type="submit"
+        size="sm"
+        variant="outline"
+        class="w-full"
+        data-workspace-apply
+        :disabled="disabled || workspaceDraft.trim() === '' || workspaceDraft.trim() === workspace"
+      >
+        Open Workspace
+      </Button>
+    </form>
   </aside>
 </template>

@@ -62,4 +62,24 @@ describe('createSessionApi', () => {
     await expect(api.deleteSession('a')).resolves.toBeUndefined()
     expect(call).toHaveBeenCalledWith('main.ChatService.DeleteSession', 'a')
   })
+
+  it('reads the current Workspace', async () => {
+    const call = vi.fn().mockResolvedValue('/tmp/project')
+    const api = createSessionApi(call)
+    await expect(api.currentWorkspace()).resolves.toBe('/tmp/project')
+    expect(call).toHaveBeenCalledWith('main.ChatService.CurrentWorkspace')
+  })
+
+  it('changes Workspace and returns that Workspace’s Session', async () => {
+    const call = vi.fn().mockResolvedValue([
+      { id: 'ws-b', title: 'In B' },
+      [{ question: 'In B', answer: 'ok', traces: [] }],
+    ])
+    const api = createSessionApi(call)
+    await expect(api.setWorkspace('/tmp/b')).resolves.toEqual({
+      info: { id: 'ws-b', title: 'In B' },
+      turns: [{ question: 'In B', answer: 'ok', traces: [] }],
+    })
+    expect(call).toHaveBeenCalledWith('main.ChatService.SetWorkspace', '/tmp/b')
+  })
 })
