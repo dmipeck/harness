@@ -351,7 +351,13 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 		if workspaceMissing(workspace) {
 			return "", false, errMissingWorkspace
 		}
-		output = runHostShell(tool.Command, workspace)
+		output = runHostShell(ctx, tool.Command, workspace)
+	}
+	s.mu.Lock()
+	wasCanceled = s.canceledTurn == turn
+	s.mu.Unlock()
+	if wasCanceled || ctx.Err() != nil {
+		return "", false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,
