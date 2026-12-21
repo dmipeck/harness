@@ -39,7 +39,40 @@ describe('SessionPanel', () => {
     await wrapper.find('[data-session-create]').trigger('click')
     expect(wrapper.emitted('create')).toHaveLength(1)
 
-    await wrapper.find('[data-session-item="b"]').trigger('click')
+    await wrapper.find('[data-session-item="b"] button').trigger('click')
     expect(wrapper.emitted('switch')).toEqual([['b']])
+  })
+
+  it('emits rename with the edited Session title', async () => {
+    const wrapper = mount(SessionPanel, {
+      props: {
+        sessions: [{ id: 'a', title: 'First question' }],
+        activeId: 'a',
+        disabled: false,
+      },
+    })
+
+    await wrapper.find('[data-session-rename="a"]').trigger('click')
+    const input = wrapper.find('[data-session-rename-input="a"]')
+    expect(input.exists()).toBe(true)
+    await input.setValue('Clearer Session title')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('rename')).toEqual([['a', 'Clearer Session title']])
+  })
+
+  it('emits delete for a Session', async () => {
+    const wrapper = mount(SessionPanel, {
+      props: {
+        sessions: [
+          { id: 'a', title: 'Keep' },
+          { id: 'b', title: 'Remove' },
+        ],
+        activeId: 'a',
+        disabled: false,
+      },
+    })
+
+    await wrapper.find('[data-session-delete="b"]').trigger('click')
+    expect(wrapper.emitted('delete')).toEqual([['b']])
   })
 })

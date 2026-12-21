@@ -14,6 +14,8 @@ export type SessionApi = {
   createSession: () => Promise<SessionInfo>
   currentSession: () => Promise<{ info: SessionInfo; turns: SessionTurnView[] }>
   switchSession: (id: string) => Promise<SessionTurnView[]>
+  renameSession: (id: string, title: string) => Promise<SessionInfo>
+  deleteSession: (id: string) => Promise<void>
 }
 
 export function createSessionApi(call: SessionCall): SessionApi {
@@ -33,6 +35,16 @@ export function createSessionApi(call: SessionCall): SessionApi {
     },
     async switchSession(id: string) {
       return normalizeSessionTurns(await call('main.ChatService.SwitchSession', id))
+    },
+    async renameSession(id: string, title: string) {
+      const info = normalizeSessionInfo(await call('main.ChatService.RenameSession', id, title))
+      if (!info) {
+        throw new Error('RenameSession returned no Session')
+      }
+      return info
+    },
+    async deleteSession(id: string) {
+      await call('main.ChatService.DeleteSession', id)
     },
   }
 }

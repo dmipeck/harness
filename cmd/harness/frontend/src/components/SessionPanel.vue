@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { sessionLabel, type SessionInfo } from '@/lib/sessions'
 
@@ -11,12 +12,53 @@ defineProps<{
 const emit = defineEmits<{
   create: []
   switch: [id: string]
+  rename: [id: string, title: string]
+  delete: [id: string]
 }>()
+
+const renamingId = ref('')
+const renameDraft = ref('')
+
+async function startRename(session: SessionInfo) {
+  renamingId.value = session.id
+  renameDraft.value = session.title
+  await nextTick()
+  const input = document.querySelector<HTMLInputElement>(
+    `[data-session-rename-input="${session.id}"]`,
+  )
+  input?.focus()
+  input?.select()
+}
+
+function cancelRename() {
+  renamingId.value = ''
+  renameDraft.value = ''
+}
+
+function commitRename(id: string) {
+  if (renamingId.value !== id) {
+    return
+  }
+  const title = renameDraft.value.trim()
+  cancelRename()
+  emit('rename', id, title)
+}
+
+function onRenameKeydown(event: KeyboardEvent, id: string) {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitRename(id)
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelRename()
+  }
+}
 </script>
 
 <template>
   <aside
-    class="flex h-full w-56 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground"
+    class="flex h-full w-64 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground"
     data-session-panel
     aria-label="Sessions"
   >
@@ -41,20 +83,73 @@ const emit = defineEmits<{
         Local
       </p>
       <ul class="space-y-1" data-session-list>
-        <li v-for="session in sessions" :key="session.id">
-          <button
-            type="button"
-            class="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-50"
-            :class="session.id === activeId
-              ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-              : ''"
-            :data-session-item="session.id"
-            :data-session-active="session.id === activeId ? 'true' : 'false'"
-            :disabled="disabled || session.id === activeId"
-            @click="emit('switch', session.id)"
+        <li
+          v-for="session in sessions"
+          :key="session.id"
+          class="group rounded-md"
+          :class="session.id === activeId
+            ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+            : ''"
+          :data-session-item="session.id"
+          :data-session-active="session.id === activeId ? 'true' : 'false'"
+        >
+          <div
+            v-if="renamingId === session.id"
+            class="flex items-center gap-1 px-1 py-1"
           >
-            <span class="line-clamp-2 break-words">{{ sessionLabel(session) }}</span>
-          </button>
+            <input
+              class="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+              :data-session-rename-input="session.id"
+              :value="renameDraft"
+              :disabled="disabled"
+              aria-label="Rename Session"
+              @input="renameDraft = ($event.target as HTMLInputElement).value"
+              @keydown="onRenameKeydown($event, session.id)"
+              @blur="commitRename(session.id)"
+            >
+          </div>
+          <div
+            v-else
+            class="flex items-start gap-1"
+          >
+            <button
+              type="button"
+              class="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-50"
+              :disabled="disabled || session.id === activeId"
+              @click="emit('switch', session.id)"
+            >
+              <span
+                class="line-clamp-2 break-words"
+                data-session-title
+              >{{ sessionLabel(session) }}</span>
+            </button>
+            <div class="flex shrink-0 items-center gap-0.5 py-1 pr-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-7 px-1.5 text-xs"
+                :data-session-rename="session.id"
+                :disabled="disabled"
+                :aria-label="`Rename Session ${sessionLabel(session)}`"
+                @click="startRename(session)"
+              >
+                Rename
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-7 px-1.5 text-xs"
+                :data-session-delete="session.id"
+                :disabled="disabled"
+                :aria-label="`Delete Session ${sessionLabel(session)}`"
+                @click="emit('delete', session.id)"
+              >
+                Delete
+              </Button>
+            </div>
+          </div>
         </li>
       </ul>
     </div>

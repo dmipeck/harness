@@ -45,4 +45,21 @@ describe('createSessionApi', () => {
     ])
     expect(call).toHaveBeenCalledWith('main.ChatService.SwitchSession', 'a')
   })
+
+  it('renames a Session and returns its updated info', async () => {
+    const call = vi.fn().mockResolvedValue({ id: 'a', title: 'Clearer title' })
+    const api = createSessionApi(call)
+    await expect(api.renameSession('a', 'Clearer title')).resolves.toEqual({
+      id: 'a',
+      title: 'Clearer title',
+    })
+    expect(call).toHaveBeenCalledWith('main.ChatService.RenameSession', 'a', 'Clearer title')
+  })
+
+  it('deletes a Session', async () => {
+    const call = vi.fn().mockResolvedValue(undefined)
+    const api = createSessionApi(call)
+    await expect(api.deleteSession('a')).resolves.toBeUndefined()
+    expect(call).toHaveBeenCalledWith('main.ChatService.DeleteSession', 'a')
+  })
 })
