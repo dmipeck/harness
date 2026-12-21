@@ -11,12 +11,15 @@ type Turn = {
 
 const question = ref('')
 const turns = ref<Turn[]>([])
+const queued = ref<string[]>([])
 const streaming = ref(false)
 const error = ref('')
-const canSend = computed(() => question.value.trim() !== '' && !streaming.value)
 const acceptingAnswer = ref(false)
+const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 let nextTurn = 0
 let currentTurn = 0
+let canceledThisTurn = false
+let releasingQueue = false
 
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === ''
@@ -48,20 +51,25 @@ onUnmounted(() => {
   stopError?.()
 })
 
-async function sendQuestion() {
-  if (!canSend.value) {
-    return
-  }
-  const text = question.value.trim()
+function removeQueued(index: number) {
+  queued.value.splice(index, 1)
+}
+
+async function askQuestions(questions: string[]) {
+  const text = questions.join('\n')
   turns.value.push({ question: text, answer: '' })
-  question.value = ''
   error.value = ''
   streaming.value = true
   acceptingAnswer.value = true
+  canceledThisTurn = false
   const turn = ++nextTurn
   currentTurn = turn
   try {
-    await Call.ByName('main.ChatService.AskTurn', text, turn)
+    if (questions.length === 1) {
+      await Call.ByName('main.ChatService.AskTurn', questions[0], turn)
+    } else {
+      await Call.ByName('main.ChatService.AskQueuedTurn', questions, turn)
+    }
   } catch (err) {
     if (error.value === '') {
       error.value = err instanceof Error && err.message !== ''
@@ -74,6 +82,39 @@ async function sendQuestion() {
   }
 }
 
+async function flushQueued() {
+  while (queued.value.length > 0) {
+    const items = queued.value.splice(0, queued.value.length)
+    await askQuestions(items)
+    if (releasingQueue) {
+      releasingQueue = false
+      canceledThisTurn = false
+      continue
+    }
+    if (canceledThisTurn) {
+      return
+    }
+  }
+}
+
+async function afterTurn() {
+  if (releasingQueue || !canceledThisTurn) {
+    releasingQueue = false
+    canceledThisTurn = false
+    await flushQueued()
+  }
+}
+
+async function sendQuestion() {
+  const text = question.value.trim()
+  if (text === '') {
+    return
+  }
+  question.value = ''
+  await askQuestions([text])
+  await afterTurn()
+}
+
 async function cancelAnswer() {
   if (!streaming.value) {
     return
@@ -82,6 +123,7 @@ async function cancelAnswer() {
     const canceled = await Call.ByName('main.ChatService.CancelTurn', currentTurn)
     if (canceled) {
       acceptingAnswer.value = false
+      canceledThisTurn = true
     }
   } catch {
     // Cancel is silent: a finished or already-stopped turn stays usable.
@@ -89,11 +131,29 @@ async function cancelAnswer() {
 }
 
 function submitForm() {
+  const text = question.value.trim()
   if (streaming.value) {
+    if (text !== '') {
+      queued.value.push(text)
+      question.value = ''
+      return
+    }
+    if (queued.value.length === 0) {
+      return
+    }
+    releasingQueue = true
     void cancelAnswer()
     return
   }
-  void sendQuestion()
+  if (text !== '') {
+    void sendQuestion()
+    return
+  }
+  if (queued.value.length === 0) {
+    return
+  }
+  canceledThisTurn = false
+  void flushQueued()
 }
 </script>
 
@@ -153,6 +213,32 @@ function submitForm() {
       class="border-t border-border p-4"
       @submit.prevent="submitForm"
     >
+      <ul
+        v-if="queued.length"
+        class="mb-3 space-y-2"
+        data-chat-queue
+        aria-label="Queued questions"
+      >
+        <li
+          v-for="(item, index) in queued"
+          :key="index"
+          class="flex items-start gap-2 rounded-md border border-border px-3 py-2"
+        >
+          <p class="min-w-0 flex-1 whitespace-pre-wrap text-sm">
+            {{ item }}
+          </p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            :aria-label="`Remove queued question: ${item}`"
+            data-chat-queue-remove
+            @click="removeQueued(index)"
+          >
+            ×
+          </Button>
+        </li>
+      </ul>
       <label class="sr-only" for="question">Question</label>
       <div class="flex items-end gap-2">
         <Textarea
@@ -161,10 +247,17 @@ function submitForm() {
           class="min-h-16 flex-1 resize-none"
           placeholder="Ask a question"
           autocomplete="off"
-          :disabled="streaming"
         />
-        <Button type="submit" :disabled="streaming ? false : !canSend">
-          {{ streaming ? 'Cancel' : 'Send' }}
+        <Button
+          v-if="streaming"
+          type="button"
+          variant="outline"
+          @click="cancelAnswer"
+        >
+          Cancel
+        </Button>
+        <Button type="submit" :disabled="!canSend">
+          Send
         </Button>
       </div>
     </form>
