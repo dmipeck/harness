@@ -52,6 +52,52 @@ func TestShellRequestAppearsBeforeCommandRuns(t *testing.T) {
 	waitForAsk(t, done)
 }
 
+func TestApproveRunsCommandAndReturnsOutputToModel(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s approved-output`},
+		{chunks: []string{"done"}},
+	}}
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+
+	done := startAsk(handler, "Print the approval marker")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	got := toolResultContent(t, stream.requests[1])
+	if got != "approved-output" {
+		t.Fatalf("tool result = %q, want approved-output", got)
+	}
+}
+
+func waitForShellRequest(t *testing.T, pending <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-pending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending shell request did not appear")
+	}
+}
+
+func toolResultContent(t *testing.T, messages []chatMessage) string {
+	t.Helper()
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "tool" {
+			return messages[i].Content
+		}
+	}
+	t.Fatalf("follow-up request missing tool result: %#v", messages)
+	return ""
+}
+
 func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
 	stream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
 	handler := newChatService(stream, func(string, any) {})

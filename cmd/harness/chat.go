@@ -339,7 +339,7 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 	approved := decision == decisionApprove
 	output := shellRejected
 	if approved {
-		output = ""
+		output = runHostShell(tool.Command, defaultWorkspace())
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		Command:  tool.Command,
