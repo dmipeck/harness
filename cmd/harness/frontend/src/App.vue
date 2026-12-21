@@ -55,20 +55,22 @@ function removeQueued(index: number) {
   queued.value.splice(index, 1)
 }
 
-async function askQuestions(questions: string[]) {
+async function askQuestions(questions: string[], fromQueue = false) {
   const text = questions.join('\n')
   turns.value.push({ question: text, answer: '' })
-  error.value = ''
+  if (!fromQueue) {
+    error.value = ''
+  }
   streaming.value = true
   acceptingAnswer.value = true
   canceledThisTurn = false
   const turn = ++nextTurn
   currentTurn = turn
   try {
-    if (questions.length === 1) {
-      await Call.ByName('main.ChatService.AskTurn', questions[0], turn)
-    } else {
+    if (fromQueue) {
       await Call.ByName('main.ChatService.AskQueuedTurn', questions, turn)
+    } else {
+      await Call.ByName('main.ChatService.AskTurn', questions[0], turn)
     }
   } catch (err) {
     if (error.value === '') {
@@ -85,7 +87,7 @@ async function askQuestions(questions: string[]) {
 async function flushQueued() {
   while (queued.value.length > 0) {
     const items = queued.value.splice(0, queued.value.length)
-    await askQuestions(items)
+    await askQuestions(items, true)
     if (releasingQueue) {
       releasingQueue = false
       canceledThisTurn = false
