@@ -60,6 +60,16 @@ function switchSession(id: string) {
   refresh()
 }
 
+function renameSession(id: string, title: string) {
+  store.renameSession(id, title)
+  refresh()
+}
+
+function deleteSession(id: string) {
+  store.deleteSession(id)
+  loadCurrent()
+}
+
 onMounted(() => {
   loadCurrent()
 })
@@ -73,6 +83,8 @@ onMounted(() => {
       :disabled="false"
       @create="createSession"
       @switch="switchSession"
+      @rename="renameSession"
+      @delete="deleteSession"
     />
     <div class="flex min-w-0 flex-1 flex-col">
       <div

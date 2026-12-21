@@ -161,6 +161,75 @@ func (s *ChatService) SwitchSession(id string) ([]SessionTurnView, error) {
 	return turnViews(s.transcript), nil
 }
 
+// RenameSession updates the Session title shown in the panel and store metadata.
+func (s *ChatService) RenameSession(id, title string) (SessionInfo, error) {
+	if strings.TrimSpace(id) == "" {
+		return SessionInfo{}, errors.New("Session id must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, err := s.resolveSessionLocked(id)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	entry.Title = title
+	entry.UpdatedAt = time.Now().UTC()
+	if id == s.sessionID {
+		s.title = title
+	}
+	if entry.Persisted && s.sessionRoot != "" {
+		if err := writeSessionMeta(s.sessionRoot, s.workspace, entry); err != nil {
+			return SessionInfo{}, err
+		}
+	}
+	return SessionInfo{ID: entry.ID, Title: entry.Title}, nil
+}
+
+// DeleteSession permanently removes the Session JSONL. If it was open, opens a new empty Session.
+func (s *ChatService) DeleteSession(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("Session id must not be empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, err := s.resolveSessionLocked(id)
+	if err != nil {
+		return err
+	}
+	wasOpen := id == s.sessionID
+	if entry.Persisted && s.sessionRoot != "" {
+		path := sessionPath(s.sessionRoot, s.workspace, id)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	delete(s.sessions, id)
+	if wasOpen {
+		s.openNewSessionLocked()
+	}
+	return nil
+}
+
+func (s *ChatService) resolveSessionLocked(id string) (*sessionEntry, error) {
+	if entry, ok := s.sessions[id]; ok {
+		return entry, nil
+	}
+	if s.sessionRoot == "" {
+		return nil, errors.New("Session not found")
+	}
+	loaded, err := loadSession(s.sessionRoot, s.workspace, id)
+	if err != nil {
+		return nil, err
+	}
+	if loaded == nil {
+		return nil, errors.New("Session not found")
+	}
+	s.sessions[loaded.ID] = loaded
+	return loaded, nil
+}
+
 func newSessionID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -280,6 +349,21 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		Question: turn.Question,
 		Answer:   turn.Answer,
 		Traces:   turn.Traces,
+	})
+}
+
+func writeSessionMeta(root, workspace string, entry *sessionEntry) error {
+	path := sessionPath(root, workspace, entry.ID)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewEncoder(f).Encode(sessionRecord{
+		V:         sessionRecordVersion,
+		Kind:      "meta",
+		Title:     entry.Title,
+		UpdatedAt: entry.UpdatedAt,
 	})
 }
 

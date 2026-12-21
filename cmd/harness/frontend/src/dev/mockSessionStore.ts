@@ -76,5 +76,23 @@ export function createMockSessionStore(seed?: StoredSession[]) {
         traces: turn.traces.map((trace) => ({ ...trace })),
       }))
     },
+    renameSession(id: string, title: string): SessionInfo {
+      const session = sessions.get(id)
+      if (!session) {
+        throw new Error('Session not found')
+      }
+      session.title = title
+      return { id: session.id, title: session.title }
+    },
+    deleteSession(id: string): void {
+      if (!sessions.has(id)) {
+        throw new Error('Session not found')
+      }
+      const wasOpen = id === activeId
+      sessions.delete(id)
+      if (wasOpen) {
+        this.createSession()
+      }
+    },
   }
 }

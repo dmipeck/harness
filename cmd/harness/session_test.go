@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -238,6 +239,158 @@ func TestCanceledTurnDoesNotResumeAsFinished(t *testing.T) {
 	}
 	if len(turns) != 1 || turns[0].Question != "Keep this" || turns[0].Answer != "kept" {
 		t.Fatalf("resumed Turns = %#v, want only the finished Turn", turns)
+	}
+}
+
+func TestRenameSessionUpdatesListedTitle(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer"}}, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+	if err := svc.Ask("First question"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	renamed, err := svc.RenameSession(open.ID, "Clearer Session title")
+	if err != nil {
+		t.Fatalf("RenameSession: %v", err)
+	}
+	if renamed.ID != open.ID || renamed.Title != "Clearer Session title" {
+		t.Fatalf("RenameSession = %#v", renamed)
+	}
+
+	listed := svc.ListSessions()
+	found := false
+	for _, info := range listed {
+		if info.ID == open.ID {
+			found = true
+			if info.Title != "Clearer Session title" {
+				t.Fatalf("listed title = %q, want Clearer Session title", info.Title)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("ListSessions = %#v, want renamed Session", listed)
+	}
+
+	info, _ := svc.CurrentSession()
+	if info.Title != "Clearer Session title" {
+		t.Fatalf("CurrentSession title = %q, want Clearer Session title", info.Title)
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	resumed, _ := reopened.CurrentSession()
+	if resumed.ID != open.ID {
+		t.Fatalf("resumed id = %q, want %q", resumed.ID, open.ID)
+	}
+	if resumed.Title != "Clearer Session title" {
+		t.Fatalf("resumed title = %q, want Clearer Session title", resumed.Title)
+	}
+}
+
+func TestDeleteSessionRemovesJSONLAndListing(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer a"}}, nil)
+	svc.useSessionStore(store, workspace)
+	a := svc.CreateSession()
+	if err := svc.Ask("Question A"); err != nil {
+		t.Fatalf("Ask A: %v", err)
+	}
+	pathA := sessionPath(store, workspace, a.ID)
+	if _, err := os.Stat(pathA); err != nil {
+		t.Fatalf("Session JSONL missing before delete: %v", err)
+	}
+
+	svc.stream = &fakeModelStream{chunks: []string{"answer b"}}
+	b := svc.CreateSession()
+	if err := svc.Ask("Question B"); err != nil {
+		t.Fatalf("Ask B: %v", err)
+	}
+
+	if err := svc.DeleteSession(a.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(pathA); !os.IsNotExist(err) {
+		t.Fatalf("Session JSONL still present after delete: %v", err)
+	}
+
+	listed := svc.ListSessions()
+	for _, info := range listed {
+		if info.ID == a.ID {
+			t.Fatalf("ListSessions still includes deleted Session: %#v", listed)
+		}
+	}
+	info, turns := svc.CurrentSession()
+	if info.ID != b.ID {
+		t.Fatalf("current id = %q, want remaining Session %q", info.ID, b.ID)
+	}
+	if len(turns) != 1 || turns[0].Question != "Question B" {
+		t.Fatalf("current Turns = %#v", turns)
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	resumed, _ := reopened.CurrentSession()
+	if resumed.ID == a.ID {
+		t.Fatal("deleted Session resumed after reopen")
+	}
+	for _, info := range reopened.ListSessions() {
+		if info.ID == a.ID {
+			t.Fatalf("deleted Session still listed after reopen: %#v", reopened.ListSessions())
+		}
+	}
+}
+
+func TestDeleteOpenSessionOpensNewEmptySession(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer"}}, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+	if err := svc.Ask("Only Session"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	path := sessionPath(store, workspace, open.ID)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("Session JSONL missing before delete: %v", err)
+	}
+
+	if err := svc.DeleteSession(open.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("Session JSONL still present after delete: %v", err)
+	}
+
+	info, turns := svc.CurrentSession()
+	if info.ID == "" || info.ID == open.ID {
+		t.Fatalf("after delete open Session, current = %#v, want a new empty Session", info)
+	}
+	if info.Title != "" {
+		t.Fatalf("new Session title = %q, want empty", info.Title)
+	}
+	if len(turns) != 0 {
+		t.Fatalf("new Session Turns = %#v, want none", turns)
+	}
+	listed := svc.ListSessions()
+	if len(listed) != 1 || listed[0].ID != info.ID {
+		t.Fatalf("ListSessions = %#v, want only the new empty Session", listed)
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	after := reopened.ListSessions()
+	if len(after) != 1 {
+		t.Fatalf("ListSessions after reopen = %#v, want one fresh empty Session", after)
+	}
+	if after[0].ID == open.ID {
+		t.Fatal("deleted Session was resumed")
+	}
+	if after[0].ID == info.ID {
+		t.Fatal("empty replacement Session was written to disk")
 	}
 }
 

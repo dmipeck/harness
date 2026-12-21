@@ -84,6 +84,41 @@ async function switchSession(id: string) {
   }
 }
 
+async function renameSession(id: string, title: string) {
+  if (sessionBusy.value) {
+    return
+  }
+  error.value = ''
+  try {
+    await sessionApi.renameSession(id, title)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be renamed.'
+  }
+}
+
+async function deleteSession(id: string) {
+  if (sessionBusy.value) {
+    return
+  }
+  error.value = ''
+  queued.value = []
+  try {
+    await sessionApi.deleteSession(id)
+    if (id === activeSessionId.value) {
+      await loadCurrentSession()
+      return
+    }
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be deleted.'
+  }
+}
+
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === '' && turn.pendingCommand === ''
 }
@@ -321,6 +356,8 @@ function submitForm() {
       :disabled="sessionBusy"
       @create="createSession"
       @switch="switchSession"
+      @rename="renameSession"
+      @delete="deleteSession"
     />
     <div class="flex min-w-0 flex-1 flex-col">
     <div
