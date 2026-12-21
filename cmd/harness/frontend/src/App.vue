@@ -146,6 +146,10 @@ async function askQuestions(questions: string[], fromQueue = false) {
   } finally {
     acceptingAnswer.value = false
     streaming.value = false
+    const current = turns.value[turns.value.length - 1]
+    if (current) {
+      current.pendingCommand = ''
+    }
   }
 }
 
