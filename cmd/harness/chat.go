@@ -96,6 +96,10 @@ type ChatService struct {
 	stream         modelStream
 	emit           func(name string, data any)
 	workspace      string
+	sessionRoot    string
+	sessionID      string
+	title          string
+	sessions       map[string]*sessionEntry
 	transcript     []chatTurn
 	cancel         context.CancelFunc
 	nextTurn       int
@@ -244,6 +248,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			s.transcript[index].Answer = answer.String()
 			s.transcript[index].Traces = traces
 			s.finishedTurn = turn
+			s.persistFinishedTurnLocked(s.transcript[index])
 		}
 	}
 	s.mu.Unlock()

@@ -1,0 +1,291 @@
+package main
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func TestCreateSessionLeavesNothingToResumeUntilFirstFinishedTurn(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	stream := &fakeModelStream{chunks: []string{"unused"}}
+
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+
+	created := svc.CreateSession()
+	if created.ID == "" {
+		t.Fatal("CreateSession returned empty Session id")
+	}
+	listed := svc.ListSessions()
+	if len(listed) != 1 || listed[0].ID != created.ID {
+		t.Fatalf("ListSessions = %#v, want the created Session", listed)
+	}
+
+	reopened := newChatService(stream, nil)
+	reopened.useSessionStore(store, workspace)
+	after := reopened.ListSessions()
+	if len(after) != 1 {
+		t.Fatalf("ListSessions after reopen = %#v, want one fresh empty Session", after)
+	}
+	if after[0].ID == created.ID {
+		t.Fatal("empty Session was resumed before any finished Turn")
+	}
+	info, turns := reopened.CurrentSession()
+	if info.ID != after[0].ID {
+		t.Fatalf("CurrentSession id = %q, want %q", info.ID, after[0].ID)
+	}
+	if len(turns) != 0 {
+		t.Fatalf("fresh Session Turns = %#v, want none", turns)
+	}
+}
+
+func TestFinishedTurnResumesWithTitleAndTurns(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	stream := &fakeModelStream{chunks: []string{"Go is a language."}}
+
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+
+	if err := svc.Ask("What is Go?"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	info, turns := svc.CurrentSession()
+	if info.ID != open.ID {
+		t.Fatalf("CurrentSession id = %q, want %q", info.ID, open.ID)
+	}
+	if info.Title != "What is Go?" {
+		t.Fatalf("title = %q, want first question", info.Title)
+	}
+	if len(turns) != 1 || turns[0].Question != "What is Go?" || turns[0].Answer != "Go is a language." {
+		t.Fatalf("Turns = %#v", turns)
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	resumed, resumedTurns := reopened.CurrentSession()
+	if resumed.ID != open.ID {
+		t.Fatalf("resumed id = %q, want %q", resumed.ID, open.ID)
+	}
+	if resumed.Title != "What is Go?" {
+		t.Fatalf("resumed title = %q, want What is Go?", resumed.Title)
+	}
+	if len(resumedTurns) != 1 || resumedTurns[0].Question != "What is Go?" || resumedTurns[0].Answer != "Go is a language." {
+		t.Fatalf("resumed Turns = %#v", resumedTurns)
+	}
+}
+
+func TestResumedSessionIncludesEarlierToolTracesOnLaterAsk(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s trace-one`},
+		{chunks: []string{"first answer"}},
+	}}
+	pending := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+
+	done := startAsk(svc, "Run a command")
+	waitForShellRequest(t, pending)
+	svc.Approve()
+	waitForAsk(t, done)
+
+	later := &fakeModelStream{chunks: []string{"second answer"}}
+	reopened := newChatService(later, nil)
+	reopened.useSessionStore(store, workspace)
+	if err := reopened.Ask("What did we learn?"); err != nil {
+		t.Fatalf("Ask after resume: %v", err)
+	}
+	if len(later.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(later.requests))
+	}
+	assertToolTraceTurn(t, later.requests[0], "Run a command", []toolTraceWant{{
+		callID: "call_shell", command: `printf %s trace-one`, result: "trace-one",
+	}}, "first answer", "What did we learn?")
+}
+
+func TestOpenResumesLatestSessionForWorkspace(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+
+	firstStream := &fakeModelStream{chunks: []string{"answer one"}}
+	svc := newChatService(firstStream, nil)
+	svc.useSessionStore(store, workspace)
+	first := svc.CreateSession()
+	if err := svc.Ask("First question"); err != nil {
+		t.Fatalf("Ask first: %v", err)
+	}
+
+	secondStream := &fakeModelStream{chunks: []string{"answer two"}}
+	svc.stream = secondStream
+	second := svc.CreateSession()
+	if err := svc.Ask("Second question"); err != nil {
+		t.Fatalf("Ask second: %v", err)
+	}
+	if first.ID == second.ID {
+		t.Fatal("expected distinct Session ids")
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	info, turns := reopened.CurrentSession()
+	if info.ID != second.ID {
+		t.Fatalf("resumed id = %q, want latest %q", info.ID, second.ID)
+	}
+	if info.Title != "Second question" {
+		t.Fatalf("resumed title = %q, want Second question", info.Title)
+	}
+	if len(turns) != 1 || turns[0].Question != "Second question" {
+		t.Fatalf("resumed Turns = %#v", turns)
+	}
+}
+
+func TestSwitchSessionShowsThatSessionsTurns(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+	svc := newChatService(&fakeModelStream{chunks: []string{"answer a"}}, nil)
+	svc.useSessionStore(store, workspace)
+	a := svc.CreateSession()
+	if err := svc.Ask("Question A"); err != nil {
+		t.Fatalf("Ask A: %v", err)
+	}
+
+	svc.stream = &fakeModelStream{chunks: []string{"answer b"}}
+	b := svc.CreateSession()
+	if err := svc.Ask("Question B"); err != nil {
+		t.Fatalf("Ask B: %v", err)
+	}
+
+	turns, err := svc.SwitchSession(a.ID)
+	if err != nil {
+		t.Fatalf("SwitchSession: %v", err)
+	}
+	if len(turns) != 1 || turns[0].Question != "Question A" || turns[0].Answer != "answer a" {
+		t.Fatalf("switched Turns = %#v", turns)
+	}
+	info, current := svc.CurrentSession()
+	if info.ID != a.ID {
+		t.Fatalf("current id = %q, want %q", info.ID, a.ID)
+	}
+	if len(current) != 1 || current[0].Question != "Question A" {
+		t.Fatalf("CurrentSession Turns = %#v", current)
+	}
+	if _, err := svc.SwitchSession(b.ID); err != nil {
+		t.Fatalf("SwitchSession back: %v", err)
+	}
+	info, current = svc.CurrentSession()
+	if info.ID != b.ID || len(current) != 1 || current[0].Question != "Question B" {
+		t.Fatalf("current after switch back = %#v %#v", info, current)
+	}
+}
+
+func TestFailedTurnDoesNotResumeAsFinished(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	stream := &sequencedModelStream{steps: []fakeStreamStep{
+		{chunks: []string{"kept"}},
+		{err: errors.New("provider down")},
+	}}
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+	if err := svc.Ask("Keep this"); err != nil {
+		t.Fatalf("Ask kept: %v", err)
+	}
+	if err := svc.Ask("This fails"); err == nil {
+		t.Fatal("expected Ask to fail")
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	info, turns := reopened.CurrentSession()
+	if info.ID != open.ID {
+		t.Fatalf("resumed id = %q, want %q", info.ID, open.ID)
+	}
+	if len(turns) != 1 || turns[0].Question != "Keep this" {
+		t.Fatalf("resumed Turns = %#v, want only the finished Turn", turns)
+	}
+}
+
+func TestCanceledTurnDoesNotResumeAsFinished(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	stream := newFakeCancelStream(
+		fakeStreamCall{chunks: []string{"kept"}},
+		fakeStreamCall{chunks: []string{"partial"}, waitForCancel: true},
+	)
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+	if err := svc.Ask("Keep this"); err != nil {
+		t.Fatalf("Ask kept: %v", err)
+	}
+	cancelAskInFlight(t, svc, stream.started, "Cancel this")
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"unused"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	info, turns := reopened.CurrentSession()
+	if info.ID != open.ID {
+		t.Fatalf("resumed id = %q, want %q", info.ID, open.ID)
+	}
+	if len(turns) != 1 || turns[0].Question != "Keep this" || turns[0].Answer != "kept" {
+		t.Fatalf("resumed Turns = %#v, want only the finished Turn", turns)
+	}
+}
+
+func TestSessionAskCancelApproveRejectStillWork(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s ok`},
+		{chunks: []string{"approved"}},
+	}}
+	pending := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+
+	done := startAsk(svc, "Please run")
+	waitForShellRequest(t, pending)
+	svc.Approve()
+	waitForAsk(t, done)
+	_, turns := svc.CurrentSession()
+	if len(turns) != 1 || turns[0].Answer != "approved" || len(turns[0].Traces) != 1 || !turns[0].Traces[0].Approved {
+		t.Fatalf("Turns after Approve = %#v", turns)
+	}
+
+	rejectStream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf %s no`},
+		{chunks: []string{"rejected path"}},
+	}}
+	svc.stream = rejectStream
+	pending = make(chan struct{}, 1)
+	svc.emit = func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	}
+	done = startAsk(svc, "Please skip")
+	waitForShellRequest(t, pending)
+	svc.Reject()
+	waitForAsk(t, done)
+
+	cancelStream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
+	svc.stream = cancelStream
+	cancelAskInFlight(t, svc, cancelStream.started, "Stop this")
+	_, turns = svc.CurrentSession()
+	if len(turns) != 2 {
+		t.Fatalf("finished Turns after cancel = %d, want 2", len(turns))
+	}
+}
