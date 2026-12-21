@@ -4,6 +4,8 @@ type StoredSession = {
   id: string
   title: string
   turns: SessionTurnView[]
+  busy?: boolean
+  pendingCommand?: string
 }
 
 function newId() {
@@ -14,6 +16,8 @@ function cloneSession(entry: StoredSession): StoredSession {
   return {
     id: entry.id,
     title: entry.title,
+    busy: entry.busy,
+    pendingCommand: entry.pendingCommand,
     turns: entry.turns.map((turn) => ({
       question: turn.question,
       answer: turn.answer,
@@ -58,6 +62,8 @@ export function createMockSessionStore(seed?: StoredSession[], initialWorkspace 
       return [...sessionsFor(workspace).values()].map((session) => ({
         id: session.id,
         title: session.title,
+        busy: Boolean(session.busy),
+        pendingCommand: session.pendingCommand,
       }))
     },
     createSession(): SessionInfo {
@@ -74,7 +80,12 @@ export function createMockSessionStore(seed?: StoredSession[], initialWorkspace 
         return { info: created, turns: [] }
       }
       return {
-        info: { id: session.id, title: session.title },
+        info: {
+          id: session.id,
+          title: session.title,
+          busy: Boolean(session.busy),
+          pendingCommand: session.pendingCommand,
+        },
         turns: session.turns.map((turn) => ({
           question: turn.question,
           answer: turn.answer,
@@ -129,7 +140,12 @@ export function createMockSessionStore(seed?: StoredSession[], initialWorkspace 
       const latest = persisted[persisted.length - 1]
       activeId = latest.id
       return {
-        info: { id: latest.id, title: latest.title },
+        info: {
+          id: latest.id,
+          title: latest.title,
+          busy: Boolean(latest.busy),
+          pendingCommand: latest.pendingCommand,
+        },
         turns: latest.turns.map((turn) => ({
           question: turn.question,
           answer: turn.answer,

@@ -1,6 +1,8 @@
 export type SessionInfo = {
   id: string
   title: string
+  busy?: boolean
+  pendingCommand?: string
 }
 
 export type SessionTraceView = {
@@ -58,7 +60,13 @@ export function normalizeSessionInfo(value: unknown): SessionInfo | null {
   if (id === '') {
     return null
   }
-  return { id, title: stringField(record, 'title', 'Title') }
+  const pendingCommand = stringField(record, 'pendingCommand', 'PendingCommand')
+  return {
+    id,
+    title: stringField(record, 'title', 'Title'),
+    busy: boolField(record, 'busy', 'Busy'),
+    pendingCommand: pendingCommand === '' ? undefined : pendingCommand,
+  }
 }
 
 export function normalizeSessionTurnView(value: unknown): SessionTurnView | null {

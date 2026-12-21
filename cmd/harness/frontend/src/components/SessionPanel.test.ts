@@ -84,4 +84,36 @@ describe('SessionPanel', () => {
     await wrapper.find('[data-session-delete="b"]').trigger('click')
     expect(wrapper.emitted('delete')).toEqual([['b']])
   })
+
+  it('marks a busy Session and a pending-command Session', () => {
+    const wrapper = mount(SessionPanel, {
+      props: {
+        sessions: [
+          { id: 'open', title: 'Open Session' },
+          { id: 'busy', title: 'Busy Session', busy: true },
+          {
+            id: 'pending',
+            title: 'Pending Session',
+            busy: true,
+            pendingCommand: 'ls',
+          },
+        ],
+        activeId: 'open',
+        disabled: false,
+        workspace: '/tmp/project',
+      },
+    })
+
+    expect(wrapper.find('[data-session-item="busy"][data-session-busy="true"]').exists()).toBe(true)
+    expect(wrapper.find('[data-session-item="busy"] [data-session-busy-indicator]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-session-item="pending"][data-session-pending-command="true"]').exists(),
+    ).toBe(true)
+    expect(
+      wrapper.find('[data-session-item="pending"] [data-session-pending-indicator]').exists(),
+    ).toBe(true)
+    expect(wrapper.find('[data-session-item="open"] [data-session-busy-indicator]').exists()).toBe(
+      false,
+    )
+  })
 })

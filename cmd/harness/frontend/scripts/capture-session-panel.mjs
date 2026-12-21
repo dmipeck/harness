@@ -81,6 +81,20 @@ try {
     })
     await saveShot(page, 'session-panel-delete.png')
   }
+
+  if (mode === 'all' || mode === 'busy') {
+    // Busy indicator on a Session with a Turn in flight.
+    await page.goto(`${base}?mode=busy`, { waitUntil: 'networkidle0' })
+    await page.waitForSelector('[data-session-busy-indicator]')
+    await saveShot(page, 'session-panel-busy.png')
+  }
+
+  if (mode === 'all' || mode === 'pending') {
+    // Pending-command indicator on an inactive Session.
+    await page.goto(`${base}?mode=pending`, { waitUntil: 'networkidle0' })
+    await page.waitForSelector('[data-session-pending-indicator]')
+    await saveShot(page, 'session-panel-pending-command.png')
+  }
 } finally {
   await browser.close()
 }

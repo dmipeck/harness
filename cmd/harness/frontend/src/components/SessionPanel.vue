@@ -109,6 +109,8 @@ function applyWorkspace() {
             : ''"
           :data-session-item="session.id"
           :data-session-active="session.id === activeId ? 'true' : 'false'"
+          :data-session-busy="session.busy ? 'true' : 'false'"
+          :data-session-pending-command="session.pendingCommand ? 'true' : 'false'"
         >
           <div
             v-if="renamingId === session.id"
@@ -135,10 +137,26 @@ function applyWorkspace() {
               :disabled="disabled || session.id === activeId"
               @click="emit('switch', session.id)"
             >
-              <span
-                class="line-clamp-2 break-words"
-                data-session-title
-              >{{ sessionLabel(session) }}</span>
+              <span class="flex items-start gap-2">
+                <span
+                  class="min-w-0 flex-1 line-clamp-2 break-words"
+                  data-session-title
+                >{{ sessionLabel(session) }}</span>
+                <span
+                  v-if="session.busy && !session.pendingCommand"
+                  class="mt-0.5 inline-block size-2 shrink-0 rounded-full bg-amber-500"
+                  data-session-busy-indicator
+                  title="Turn in flight"
+                  aria-label="Busy"
+                />
+                <span
+                  v-if="session.pendingCommand"
+                  class="mt-0.5 inline-block size-2 shrink-0 rounded-full bg-sky-500"
+                  data-session-pending-indicator
+                  title="Pending command"
+                  aria-label="Pending command"
+                />
+              </span>
             </button>
             <div class="flex shrink-0 items-center gap-0.5 py-1 pr-1">
               <Button

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestCreateSessionLeavesNothingToResumeUntilFirstFinishedTurn(t *testing.T) {
@@ -394,6 +397,196 @@ func TestDeleteOpenSessionOpensNewEmptySession(t *testing.T) {
 	}
 }
 
+func TestParallelSessionsCompleteAskWhileOtherInFlight(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "project")
+
+	gateA := make(chan struct{})
+	stream := &questionRoutedStream{byQuestion: map[string]modelStream{
+		"Question A": &gatedModelStream{gate: gateA, chunks: []string{"answer A"}},
+		"Question B": &fakeModelStream{chunks: []string{"answer B"}},
+	}}
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+
+	a := svc.CreateSession()
+	doneA := startAsk(svc, "Question A")
+
+	waitUntil(t, func() bool {
+		for _, info := range svc.ListSessions() {
+			if info.ID == a.ID && info.Busy {
+				return true
+			}
+		}
+		return false
+	})
+
+	b := svc.CreateSession()
+	if err := svc.Ask("Question B"); err != nil {
+		t.Fatalf("Ask B while A in flight: %v", err)
+	}
+	infoB, turnsB := svc.CurrentSession()
+	if infoB.ID != b.ID {
+		t.Fatalf("current Session = %q, want %q", infoB.ID, b.ID)
+	}
+	if len(turnsB) != 1 || turnsB[0].Answer != "answer B" {
+		t.Fatalf("Session B Turns = %#v", turnsB)
+	}
+
+	close(gateA)
+	waitForAsk(t, doneA)
+
+	turnsA, err := svc.SwitchSession(a.ID)
+	if err != nil {
+		t.Fatalf("SwitchSession A: %v", err)
+	}
+	if len(turnsA) != 1 || turnsA[0].Question != "Question A" || turnsA[0].Answer != "answer A" {
+		t.Fatalf("Session A Turns = %#v", turnsA)
+	}
+	for _, info := range svc.ListSessions() {
+		if info.Busy {
+			t.Fatalf("ListSessions still Busy after both finished: %#v", info)
+		}
+	}
+}
+
+func TestApproveRejectCancelTargetOwningSession(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+
+	stream := &questionRoutedStream{byQuestion: map[string]modelStream{
+		"Run on A": &fakeToolStream{steps: []fakeToolStep{
+			{command: `printf %s from-a`},
+			{chunks: []string{"done A"}},
+		}},
+		"Run on B": &fakeToolStream{steps: []fakeToolStep{
+			{command: `printf %s from-b`},
+			{chunks: []string{"done B"}},
+		}},
+	}}
+	pendingA := make(chan struct{}, 1)
+	pendingB := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, data any) {
+		if name != eventShellRequest {
+			return
+		}
+		ev, _ := data.(shellRequestEvent)
+		switch ev.Command {
+		case `printf %s from-a`:
+			pendingA <- struct{}{}
+		case `printf %s from-b`:
+			pendingB <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+
+	a := svc.CreateSession()
+	doneA := startAsk(svc, "Run on A")
+	waitForShellRequest(t, pendingA)
+	assertSessionFlags(t, svc, a.ID, true, `printf %s from-a`)
+
+	b := svc.CreateSession()
+	doneB := startAsk(svc, "Run on B")
+	waitForShellRequest(t, pendingB)
+
+	// Approve while B is open must not clear A's pending command.
+	svc.Approve()
+	waitForAsk(t, doneB)
+	infoB, turnsB := svc.CurrentSession()
+	if infoB.ID != b.ID || len(turnsB) != 1 || turnsB[0].Answer != "done B" {
+		t.Fatalf("Session B after Approve = %#v %#v", infoB, turnsB)
+	}
+	assertSessionFlags(t, svc, a.ID, true, `printf %s from-a`)
+	assertSessionFlags(t, svc, b.ID, false, "")
+
+	if _, err := svc.SwitchSession(a.ID); err != nil {
+		t.Fatalf("SwitchSession A: %v", err)
+	}
+	svc.Reject()
+	waitForAsk(t, doneA)
+	_, turnsA := svc.CurrentSession()
+	if len(turnsA) != 1 || turnsA[0].Answer != "done A" || len(turnsA[0].Traces) != 1 || turnsA[0].Traces[0].Approved {
+		t.Fatalf("Session A after Reject = %#v", turnsA)
+	}
+
+	// Cancel targets only the open Session.
+	busy := svc.CreateSession()
+	gate := make(chan struct{})
+	stream.mu.Lock()
+	stream.byQuestion["Stay busy"] = &gatedModelStream{gate: gate, chunks: []string{"later"}}
+	stream.mu.Unlock()
+	doneBusy := startAsk(svc, "Stay busy")
+	waitUntil(t, func() bool {
+		for _, info := range svc.ListSessions() {
+			if info.ID == busy.ID && info.Busy {
+				return true
+			}
+		}
+		return false
+	})
+	open := svc.CreateSession()
+	cancelStream := newFakeCancelStream(fakeStreamCall{waitForCancel: true})
+	stream.mu.Lock()
+	stream.byQuestion["Cancel me"] = cancelStream
+	stream.mu.Unlock()
+	doneCancel := startAsk(svc, "Cancel me")
+	waitForStreamStart(t, cancelStream.started)
+	svc.Cancel()
+	waitForAsk(t, doneCancel)
+	assertSessionFlags(t, svc, busy.ID, true, "")
+	assertSessionFlags(t, svc, open.ID, false, "")
+	close(gate)
+	waitForAsk(t, doneBusy)
+}
+
+func TestInactiveSessionReportsPendingCommandForPanel(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	stream := &questionRoutedStream{byQuestion: map[string]modelStream{
+		"Need approval": &fakeToolStream{steps: []fakeToolStep{
+			{command: `printf %s wait`},
+			{chunks: []string{"after"}},
+		}},
+	}}
+	pending := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+
+	a := svc.CreateSession()
+	done := startAsk(svc, "Need approval")
+	waitForShellRequest(t, pending)
+
+	b := svc.CreateSession()
+	if b.ID == a.ID {
+		t.Fatal("expected a distinct open Session")
+	}
+	assertSessionFlags(t, svc, a.ID, true, `printf %s wait`)
+	current, _ := svc.CurrentSession()
+	if current.ID != b.ID {
+		t.Fatalf("current = %q, want open Session %q", current.ID, b.ID)
+	}
+	if current.PendingCommand != "" {
+		t.Fatal("open Session without a shell wait must not report PendingCommand")
+	}
+
+	if _, err := svc.SwitchSession(a.ID); err != nil {
+		t.Fatalf("SwitchSession: %v", err)
+	}
+	open, turns := svc.CurrentSession()
+	if open.PendingCommand != `printf %s wait` {
+		t.Fatalf("after switch PendingCommand = %q", open.PendingCommand)
+	}
+	if len(turns) != 1 || turns[0].Question != "Need approval" {
+		t.Fatalf("in-flight Turns after switch = %#v", turns)
+	}
+	svc.Approve()
+	waitForAsk(t, done)
+}
+
 func TestSessionAskCancelApproveRejectStillWork(t *testing.T) {
 	store := t.TempDir()
 	workspace := t.TempDir()
@@ -520,4 +713,80 @@ func TestSetWorkspaceOpensLatestOrEmptyAndKeepsOtherWorkspaceSessions(t *testing
 	if len(listedBackB) != 1 || listedBackB[0].ID != sessionB.ID {
 		t.Fatalf("ListSessions back in B = %#v, want only Session B", listedBackB)
 	}
+}
+
+func assertSessionFlags(t *testing.T, svc *ChatService, id string, busy bool, pending string) {
+	t.Helper()
+	for _, info := range svc.ListSessions() {
+		if info.ID != id {
+			continue
+		}
+		if info.Busy != busy {
+			t.Fatalf("Session %s Busy = %v, want %v", id, info.Busy, busy)
+		}
+		if info.PendingCommand != pending {
+			t.Fatalf("Session %s PendingCommand = %q, want %q", id, info.PendingCommand, pending)
+		}
+		return
+	}
+	t.Fatalf("Session %s missing from ListSessions", id)
+}
+
+func waitUntil(t *testing.T, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ready() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition not met")
+}
+
+func lastUserContent(messages []chatMessage) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			return messages[i].Content
+		}
+	}
+	return ""
+}
+
+type questionRoutedStream struct {
+	mu         sync.Mutex
+	byQuestion map[string]modelStream
+}
+
+func (s *questionRoutedStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+	q := lastUserContent(messages)
+	s.mu.Lock()
+	stream := s.byQuestion[q]
+	s.mu.Unlock()
+	if stream == nil {
+		return modelTurn{}, errors.New("no stream for question: " + q)
+	}
+	return stream.Stream(ctx, messages, onChunk)
+}
+
+type gatedModelStream struct {
+	gate     chan struct{}
+	chunks   []string
+	requests [][]chatMessage
+}
+
+func (s *gatedModelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+	copied := append([]chatMessage(nil), messages...)
+	s.requests = append(s.requests, copied)
+	select {
+	case <-s.gate:
+	case <-ctx.Done():
+		return modelTurn{}, ctx.Err()
+	}
+	for _, chunk := range s.chunks {
+		if err := onChunk(chunk); err != nil {
+			return modelTurn{}, err
+		}
+	}
+	return modelTurn{}, nil
 }
