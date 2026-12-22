@@ -51,16 +51,35 @@ type modelTurn struct {
 	Tool *toolRequest
 }
 
+// answerChunkEvent is one streamed answer fragment for a Session.
+type answerChunkEvent struct {
+	SessionID string `json:"sessionId"`
+	Chunk     string `json:"chunk"`
+}
+
+// answerDoneEvent marks a finished answer stream for a Session.
+type answerDoneEvent struct {
+	SessionID string `json:"sessionId"`
+}
+
+// providerErrorEvent is a provider failure for a Session.
+type providerErrorEvent struct {
+	SessionID string `json:"sessionId"`
+	Error     string `json:"error"`
+}
+
 // shellRequestEvent is the pending command the window shows before it runs.
 type shellRequestEvent struct {
-	Command string `json:"command"`
+	SessionID string `json:"sessionId"`
+	Command   string `json:"command"`
 }
 
 // shellResultEvent is the approved or rejected command kept in the transcript.
 type shellResultEvent struct {
-	Command  string `json:"command"`
-	Approved bool   `json:"approved"`
-	Output   string `json:"output"`
+	SessionID string `json:"sessionId"`
+	Command   string `json:"command"`
+	Approved  bool   `json:"approved"`
+	Output    string `json:"output"`
 }
 
 type commandDecision int
@@ -91,20 +110,16 @@ type shellTrace struct {
 }
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
+// Each Session owns its in-flight Turn state so parallel Asks do not share cancel/pending.
 type ChatService struct {
 	mu             sync.Mutex
 	stream         modelStream
 	emit           func(name string, data any)
 	workspace      string
-	transcript     []chatTurn
-	cancel         context.CancelFunc
+	sessionRoot    string
+	sessionID      string
+	sessions       map[string]*sessionEntry
 	nextTurn       int
-	activeTurn     int
-	canceledTurn   int
-	finishedTurn   int
-	askRunning     bool
-	streamReturned bool
-	pending        chan commandDecision
 	commandTimeout time.Duration
 }
 
@@ -175,16 +190,21 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		return errors.New("question must not be empty")
 	}
 	s.mu.Lock()
-	messages := transcriptMessages(s.transcript)
+	if s.sessionID == "" {
+		s.openNewSessionLocked()
+	}
+	entry := s.sessions[s.sessionID]
+	sessionID := entry.ID
+	messages := transcriptMessages(entry.Transcript)
 	messages = append(messages, chatMessage{Role: "user", Content: question})
-	s.transcript = append(s.transcript, chatTurn{Question: question})
-	index := len(s.transcript) - 1
+	entry.Transcript = append(entry.Transcript, chatTurn{Question: question})
+	index := len(entry.Transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
-	s.activeTurn = turn
-	s.askRunning = true
-	s.streamReturned = false
-	s.cancel = cancel
-	alreadyCanceled := s.canceledTurn == turn
+	entry.activeTurn = turn
+	entry.askRunning = true
+	entry.streamReturned = false
+	entry.cancel = cancel
+	alreadyCanceled := entry.canceledTurn == turn
 	s.mu.Unlock()
 	if alreadyCanceled {
 		cancel()
@@ -197,14 +217,21 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		var outcome modelTurn
 		outcome, err = s.stream.Stream(ctx, messages, func(chunk string) error {
 			answer.WriteString(chunk)
-			s.emit(eventAnswerChunk, chunk)
+			s.mu.Lock()
+			live := s.sessions[sessionID]
+			if live != nil && index < len(live.Transcript) {
+				live.Transcript[index].Answer = answer.String()
+			}
+			s.mu.Unlock()
+			s.emit(eventAnswerChunk, answerChunkEvent{SessionID: sessionID, Chunk: chunk})
 			return nil
 		})
 		if err != nil {
 			break
 		}
 		s.mu.Lock()
-		wasCanceled := s.canceledTurn == turn
+		live := s.sessions[sessionID]
+		wasCanceled := live != nil && live.canceledTurn == turn
 		s.mu.Unlock()
 		if wasCanceled {
 			break
@@ -212,7 +239,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if outcome.Tool == nil {
 			break
 		}
-		trace, continued, toolErr := s.awaitShell(ctx, turn, outcome.Tool)
+		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {
 			err = toolErr
 			break
@@ -232,18 +259,34 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 
 	s.mu.Lock()
-	s.streamReturned = true
-	wasCanceled := s.canceledTurn == turn
-	s.cancel = nil
-	s.askRunning = false
-	s.pending = nil
-	if !wasCanceled && err == nil {
-		if strings.TrimSpace(answer.String()) == "" {
-			err = errEmptyAnswer
-		} else {
-			s.transcript[index].Answer = answer.String()
-			s.transcript[index].Traces = traces
-			s.finishedTurn = turn
+	live := s.sessions[sessionID]
+	wasCanceled := false
+	if live != nil {
+		live.streamReturned = true
+		wasCanceled = live.canceledTurn == turn
+		live.cancel = nil
+		live.askRunning = false
+		live.pending = nil
+		live.pendingCommand = ""
+		if !wasCanceled && err == nil {
+			if strings.TrimSpace(answer.String()) == "" {
+				err = errEmptyAnswer
+				if index < len(live.Transcript) {
+					live.Transcript[index].Answer = ""
+				}
+			} else {
+				live.Transcript[index].Answer = answer.String()
+				live.Transcript[index].Traces = traces
+				if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
+					err = persistErr
+				} else {
+					live.finishedTurn = turn
+				}
+			}
+		} else if index < len(live.Transcript) {
+			// Drop partial text so unfinished Turns are not treated as finished.
+			live.Transcript[index].Answer = ""
+			live.Transcript[index].Traces = nil
 		}
 	}
 	s.mu.Unlock()
@@ -253,72 +296,88 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		return nil
 	}
 	if err != nil {
-		s.emit(eventProviderError, err.Error())
+		s.emit(eventProviderError, providerErrorEvent{SessionID: sessionID, Error: err.Error()})
 		return err
 	}
-	s.emit(eventAnswerDone, nil)
+	s.emit(eventAnswerDone, answerDoneEvent{SessionID: sessionID})
 	return nil
 }
 
-// Cancel aborts the in-flight provider request. A finished turn is left unchanged.
+// Cancel aborts the open Session's in-flight provider request. A finished turn is left unchanged.
 func (s *ChatService) Cancel() {
 	s.mu.Lock()
-	turn := s.activeTurn
-	running := s.askRunning && !s.streamReturned
+	entry := s.sessions[s.sessionID]
+	var turn int
+	running := false
+	if entry != nil {
+		turn = entry.activeTurn
+		running = entry.askRunning && !entry.streamReturned
+	}
 	s.mu.Unlock()
 	if running {
 		s.CancelTurn(turn)
 	}
 }
 
-// CancelTurn aborts the numbered window turn. It returns false when that turn has already finished.
+// CancelTurn aborts the numbered Turn on the open Session. It returns false when that turn has already finished.
 func (s *ChatService) CancelTurn(turn int) bool {
 	if turn < 1 {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.finishedTurn >= turn {
+	if s.sessionID == "" {
+		s.openNewSessionLocked()
+	}
+	entry := s.sessions[s.sessionID]
+	if entry == nil {
 		return false
 	}
-	if s.canceledTurn == turn {
-		if s.cancel != nil {
-			s.cancel()
+	if entry.finishedTurn >= turn {
+		return false
+	}
+	if entry.canceledTurn == turn {
+		if entry.cancel != nil {
+			entry.cancel()
 		}
 		return true
 	}
-	if !s.askRunning && s.activeTurn == turn {
+	if !entry.askRunning && entry.activeTurn == turn {
 		return false
 	}
-	if s.askRunning && s.activeTurn == turn && s.streamReturned {
+	if entry.askRunning && entry.activeTurn == turn && entry.streamReturned {
 		return false
 	}
-	if s.askRunning && s.activeTurn != turn {
+	if entry.askRunning && entry.activeTurn != turn {
 		return false
 	}
-	if !s.askRunning && turn <= s.activeTurn {
+	if !entry.askRunning && turn <= entry.activeTurn {
 		return false
 	}
-	s.canceledTurn = turn
-	if s.cancel != nil && s.activeTurn == turn {
-		s.cancel()
+	entry.canceledTurn = turn
+	if entry.cancel != nil && entry.activeTurn == turn {
+		entry.cancel()
 	}
 	return true
 }
 
-// Approve runs the pending shell command and continues the turn.
+// Approve runs the open Session's pending shell command and continues the turn.
 func (s *ChatService) Approve() {
 	s.decide(decisionApprove)
 }
 
-// Reject skips the pending shell command and continues the turn.
+// Reject skips the open Session's pending shell command and continues the turn.
 func (s *ChatService) Reject() {
 	s.decide(decisionReject)
 }
 
 func (s *ChatService) decide(decision commandDecision) {
 	s.mu.Lock()
-	pending := s.pending
+	entry := s.sessions[s.sessionID]
+	var pending chan commandDecision
+	if entry != nil {
+		pending = entry.pending
+	}
 	s.mu.Unlock()
 	if pending == nil {
 		return
@@ -329,26 +388,38 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolRequest) (shellTrace, bool, error) {
+func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (shellTrace, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
-	s.pending = pending
+	entry := s.sessions[sessionID]
+	if entry != nil {
+		entry.pending = pending
+		entry.pendingCommand = tool.Command
+	}
 	s.mu.Unlock()
-	s.emit(eventShellRequest, shellRequestEvent{Command: tool.Command})
+	s.emit(eventShellRequest, shellRequestEvent{SessionID: sessionID, Command: tool.Command})
 
 	var decision commandDecision
 	select {
 	case decision = <-pending:
 	case <-ctx.Done():
 		s.mu.Lock()
-		s.pending = nil
+		if entry := s.sessions[sessionID]; entry != nil {
+			entry.pending = nil
+			entry.pendingCommand = ""
+		}
 		s.mu.Unlock()
 		return shellTrace{}, false, nil
 	}
 
 	s.mu.Lock()
-	s.pending = nil
-	wasCanceled := s.canceledTurn == turn
+	entry = s.sessions[sessionID]
+	wasCanceled := false
+	if entry != nil {
+		entry.pending = nil
+		entry.pendingCommand = ""
+		wasCanceled = entry.canceledTurn == turn
+	}
 	s.mu.Unlock()
 	if wasCanceled {
 		return shellTrace{}, false, nil
@@ -368,15 +439,17 @@ func (s *ChatService) awaitShell(ctx context.Context, turn int, tool *toolReques
 		}
 	}
 	s.mu.Lock()
-	wasCanceled = s.canceledTurn == turn
+	entry = s.sessions[sessionID]
+	wasCanceled = entry != nil && entry.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled || ctx.Err() != nil {
 		return shellTrace{}, false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
-		Command:  tool.Command,
-		Approved: approved,
-		Output:   output,
+		SessionID: sessionID,
+		Command:   tool.Command,
+		Approved:  approved,
+		Output:    output,
 	})
 	callID := tool.ID
 	if callID == "" {
@@ -395,6 +468,17 @@ func (s *ChatService) shellWorkspace() string {
 		return s.workspace
 	}
 	return defaultWorkspace()
+}
+
+// liveTranscript returns the open Session's live Turns (test and switch helpers).
+func (s *ChatService) liveTranscript() []chatTurn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.sessions[s.sessionID]
+	if entry == nil {
+		return nil
+	}
+	return append([]chatTurn(nil), entry.Transcript...)
 }
 
 func transcriptMessages(turns []chatTurn) []chatMessage {

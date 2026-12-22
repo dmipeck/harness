@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
+import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { eventChunkText, eventErrorText, eventSessionId } from '@/lib/chatEvents'
+import { createSessionApi } from '@/lib/sessionApi'
+import {
+  turnsFromSessionViews,
+  type SessionInfo,
+  type SessionTraceView,
+  type SessionTurnView,
+} from '@/lib/sessions'
 
-type ShellTrace = {
-  command: string
-  approved: boolean
-  output: string
-}
+type ShellTrace = SessionTraceView
 
 type Turn = {
   question: string
@@ -17,17 +22,158 @@ type Turn = {
   traces: ShellTrace[]
 }
 
+const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
+
 const question = ref('')
 const turns = ref<Turn[]>([])
-const queued = ref<string[]>([])
-const streaming = ref(false)
+const queuedBySession = ref<Record<string, string[]>>({})
+const streamingBySession = ref<Record<string, boolean>>({})
 const error = ref('')
 const acceptingAnswer = ref(false)
+const sessions = ref<SessionInfo[]>([])
+const activeSessionId = ref('')
+const workspace = ref('')
+const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
-let nextTurn = 0
-let currentTurn = 0
-let canceledThisTurn = false
-let releasingQueue = false
+const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
+const nextTurnBySession: Record<string, number> = {}
+const currentTurnBySession: Record<string, number> = {}
+const canceledBySession: Record<string, boolean> = {}
+const releasingBySession: Record<string, boolean> = {}
+
+function setSessionStreaming(sessionId: string, value: boolean) {
+  streamingBySession.value = { ...streamingBySession.value, [sessionId]: value }
+}
+
+function queueFor(sessionId: string): string[] {
+  const existing = queuedBySession.value[sessionId]
+  if (existing) {
+    return existing
+  }
+  const created: string[] = []
+  queuedBySession.value = { ...queuedBySession.value, [sessionId]: created }
+  return created
+}
+
+function setQueue(sessionId: string, items: string[]) {
+  queuedBySession.value = { ...queuedBySession.value, [sessionId]: items }
+}
+
+function clearSessionLocalState(sessionId: string) {
+  const nextQueued = { ...queuedBySession.value }
+  delete nextQueued[sessionId]
+  queuedBySession.value = nextQueued
+  delete nextTurnBySession[sessionId]
+  delete currentTurnBySession[sessionId]
+  delete canceledBySession[sessionId]
+  delete releasingBySession[sessionId]
+  const nextStreaming = { ...streamingBySession.value }
+  delete nextStreaming[sessionId]
+  streamingBySession.value = nextStreaming
+}
+
+async function refreshSessions() {
+  sessions.value = await sessionApi.listSessions()
+}
+
+function applySessionViews(info: SessionInfo, views: SessionTurnView[]) {
+  activeSessionId.value = info.id
+  turns.value = turnsFromSessionViews(views)
+  if (info.pendingCommand) {
+    const current = turns.value[turns.value.length - 1]
+    if (current && current.pendingCommand === '') {
+      current.pendingCommand = info.pendingCommand
+    }
+  }
+}
+
+async function loadCurrentSession() {
+  workspace.value = await sessionApi.currentWorkspace()
+  const { info, turns: views } = await sessionApi.currentSession()
+  applySessionViews(info, views)
+  await refreshSessions()
+}
+
+async function changeWorkspace(path: string) {
+  error.value = ''
+  acceptingAnswer.value = false
+  try {
+    const { info, turns: views } = await sessionApi.setWorkspace(path)
+    workspace.value = await sessionApi.currentWorkspace()
+    applySessionViews(info, views)
+    acceptingAnswer.value = streaming.value
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Workspace could not be opened.'
+  }
+}
+
+async function createSession() {
+  error.value = ''
+  acceptingAnswer.value = false
+  try {
+    const created = await sessionApi.createSession()
+    activeSessionId.value = created.id
+    turns.value = []
+    setQueue(created.id, [])
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be created.'
+  }
+}
+
+async function switchSession(id: string) {
+  if (id === activeSessionId.value) {
+    return
+  }
+  error.value = ''
+  acceptingAnswer.value = false
+  try {
+    const views = await sessionApi.switchSession(id)
+    const listed = await sessionApi.listSessions()
+    sessions.value = listed
+    const info = listed.find((session) => session.id === id) ?? { id, title: '' }
+    applySessionViews(info, views)
+    acceptingAnswer.value = streaming.value
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be opened.'
+  }
+}
+
+async function renameSession(id: string, title: string) {
+  error.value = ''
+  try {
+    await sessionApi.renameSession(id, title)
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be renamed.'
+  }
+}
+
+async function deleteSession(id: string) {
+  error.value = ''
+  try {
+    await sessionApi.deleteSession(id)
+    clearSessionLocalState(id)
+    if (id === activeSessionId.value) {
+      await loadCurrentSession()
+      return
+    }
+    await refreshSessions()
+  } catch (err) {
+    error.value = err instanceof Error && err.message !== ''
+      ? err.message
+      : 'The Session could not be deleted.'
+  }
+}
 
 function waitingForAnswer(turn: Turn, index: number) {
   return streaming.value && index === turns.value.length - 1 && turn.answer === '' && turn.pendingCommand === ''
@@ -72,20 +218,29 @@ let stopShellResult: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
     if (!acceptingAnswer.value) {
       return
     }
-    const chunk = typeof event.data === 'string' ? event.data : ''
+    const chunk = eventChunkText(event.data)
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.answer += chunk
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
-    const message = typeof event.data === 'string' && event.data !== ''
-      ? event.data
-      : 'The answer did not arrive.'
-    error.value = message
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
+    if (!acceptingAnswer.value) {
+      return
+    }
+    const message = eventErrorText(event.data)
+    error.value = message !== '' ? message : 'The answer did not arrive.'
     if (message === 'The answer was empty') {
       const current = turns.value[turns.value.length - 1]
       if (current && current.answer.trim() === '') {
@@ -94,17 +249,38 @@ onMounted(() => {
     }
   })
   stopShellRequest = Events.On('chat:shell-request', (event) => {
+    const sessionId = eventSessionId(event.data)
+    void refreshSessions().catch(() => {
+      // Panel refresh is best-effort while a Session waits on shell.
+    })
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.pendingCommand = shellCommand(event.data)
     }
   })
   stopShellResult = Events.On('chat:shell-result', (event) => {
+    const sessionId = eventSessionId(event.data)
+    void refreshSessions().catch(() => {
+      // Panel refresh is best-effort after a shell decision.
+    })
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
     const current = turns.value[turns.value.length - 1]
     const result = shellResult(event.data)
     if (current && result) {
       current.pendingCommand = ''
       current.traces.push(result)
+    }
+  })
+  void loadCurrentSession().catch((err) => {
+    if (error.value === '') {
+      error.value = err instanceof Error && err.message !== ''
+        ? err.message
+        : 'Sessions could not be loaded.'
     }
   })
 })
@@ -117,20 +293,25 @@ onUnmounted(() => {
 })
 
 function removeQueued(index: number) {
-  queued.value.splice(index, 1)
+  const sessionId = activeSessionId.value
+  const items = [...queueFor(sessionId)]
+  items.splice(index, 1)
+  setQueue(sessionId, items)
 }
 
 async function askQuestions(questions: string[], fromQueue = false) {
+  const sessionId = activeSessionId.value
   const text = questions.join('\n')
   turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
-  streaming.value = true
+  setSessionStreaming(sessionId, true)
   acceptingAnswer.value = true
-  canceledThisTurn = false
-  const turn = ++nextTurn
-  currentTurn = turn
+  canceledBySession[sessionId] = false
+  const turn = (nextTurnBySession[sessionId] ?? 0) + 1
+  nextTurnBySession[sessionId] = turn
+  currentTurnBySession[sessionId] = turn
   try {
     if (fromQueue) {
       await Call.ByName('main.ChatService.AskQueuedTurn', questions, turn)
@@ -138,40 +319,56 @@ async function askQuestions(questions: string[], fromQueue = false) {
       await Call.ByName('main.ChatService.AskTurn', questions[0], turn)
     }
   } catch (err) {
-    if (error.value === '') {
+    if (activeSessionId.value === sessionId && error.value === '') {
       error.value = err instanceof Error && err.message !== ''
         ? err.message
         : 'The answer did not arrive.'
     }
   } finally {
-    acceptingAnswer.value = false
-    streaming.value = false
-    const current = turns.value[turns.value.length - 1]
-    if (current) {
-      current.pendingCommand = ''
+    setSessionStreaming(sessionId, false)
+    if (activeSessionId.value === sessionId) {
+      acceptingAnswer.value = false
+      const current = turns.value[turns.value.length - 1]
+      if (current) {
+        current.pendingCommand = ''
+      }
     }
+    void refreshSessions().catch(() => {
+      // Panel refresh is best-effort after a Turn finishes.
+    })
   }
 }
 
 async function flushQueued() {
-  while (queued.value.length > 0) {
-    const items = queued.value.splice(0, queued.value.length)
+  const sessionId = activeSessionId.value
+  while ((queuedBySession.value[sessionId] ?? []).length > 0) {
+    if (activeSessionId.value !== sessionId) {
+      return
+    }
+    const items = [...queueFor(sessionId)]
+    setQueue(sessionId, [])
     await askQuestions(items, true)
-    if (releasingQueue) {
-      releasingQueue = false
-      canceledThisTurn = false
+    if (activeSessionId.value !== sessionId) {
+      return
+    }
+    if (releasingBySession[sessionId]) {
+      releasingBySession[sessionId] = false
+      canceledBySession[sessionId] = false
       continue
     }
-    if (canceledThisTurn) {
+    if (canceledBySession[sessionId]) {
       return
     }
   }
 }
 
-async function afterTurn() {
-  if (releasingQueue || !canceledThisTurn) {
-    releasingQueue = false
-    canceledThisTurn = false
+async function afterTurn(sessionId: string) {
+  if (activeSessionId.value !== sessionId) {
+    return
+  }
+  if (releasingBySession[sessionId] || !canceledBySession[sessionId]) {
+    releasingBySession[sessionId] = false
+    canceledBySession[sessionId] = false
     await flushQueued()
   }
 }
@@ -181,9 +378,10 @@ async function sendQuestion() {
   if (text === '') {
     return
   }
+  const sessionId = activeSessionId.value
   question.value = ''
   await askQuestions([text])
-  await afterTurn()
+  await afterTurn(sessionId)
 }
 
 async function approveCommand() {
@@ -203,14 +401,16 @@ async function rejectCommand() {
 }
 
 async function cancelAnswer() {
-  if (!streaming.value) {
+  const sessionId = activeSessionId.value
+  if (!(streamingBySession.value[sessionId] ?? false)) {
     return
   }
+  const turn = currentTurnBySession[sessionId] ?? 0
   try {
-    const canceled = await Call.ByName('main.ChatService.CancelTurn', currentTurn)
+    const canceled = await Call.ByName('main.ChatService.CancelTurn', turn)
     if (canceled) {
       acceptingAnswer.value = false
-      canceledThisTurn = true
+      canceledBySession[sessionId] = true
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
@@ -222,17 +422,18 @@ async function cancelAnswer() {
 }
 
 function submitForm() {
+  const sessionId = activeSessionId.value
   const text = question.value.trim()
   if (streaming.value) {
     if (text !== '') {
-      queued.value.push(text)
+      setQueue(sessionId, [...queueFor(sessionId), text])
       question.value = ''
       return
     }
     if (queued.value.length === 0) {
       return
     }
-    releasingQueue = true
+    releasingBySession[sessionId] = true
     void cancelAnswer()
     return
   }
@@ -243,13 +444,25 @@ function submitForm() {
   if (queued.value.length === 0) {
     return
   }
-  canceledThisTurn = false
+  canceledBySession[sessionId] = false
   void flushQueued()
 }
 </script>
 
 <template>
-  <div class="flex h-screen flex-col bg-background text-foreground">
+  <div class="flex h-screen bg-background text-foreground">
+    <SessionPanel
+      :sessions="sessions"
+      :active-id="activeSessionId"
+      :disabled="false"
+      :workspace="workspace"
+      @create="createSession"
+      @switch="switchSession"
+      @rename="renameSession"
+      @delete="deleteSession"
+      @workspace="changeWorkspace"
+    />
+    <div class="flex min-w-0 flex-1 flex-col">
     <div
       class="flex-1 overflow-y-auto px-4 py-6"
       data-chat-transcript
@@ -404,5 +617,6 @@ function submitForm() {
         </Button>
       </div>
     </form>
+    </div>
   </div>
 </template>

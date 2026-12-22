@@ -1,0 +1,163 @@
+export type SessionInfo = {
+  id: string
+  title: string
+  busy?: boolean
+  pendingCommand?: string
+}
+
+export type SessionTraceView = {
+  command: string
+  approved: boolean
+  output: string
+}
+
+export type SessionTurnView = {
+  question: string
+  answer: string
+  traces: SessionTraceView[]
+}
+
+export type ChatTurn = {
+  question: string
+  answer: string
+  pendingCommand: string
+  traces: SessionTraceView[]
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+  return value as Record<string, unknown>
+}
+
+function stringField(record: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string') {
+      return value
+    }
+  }
+  return ''
+}
+
+function boolField(record: Record<string, unknown>, ...keys: string[]): boolean {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'boolean') {
+      return value
+    }
+  }
+  return false
+}
+
+export function normalizeSessionInfo(value: unknown): SessionInfo | null {
+  const record = asRecord(value)
+  if (!record) {
+    return null
+  }
+  const id = stringField(record, 'id', 'ID')
+  if (id === '') {
+    return null
+  }
+  const pendingCommand = stringField(record, 'pendingCommand', 'PendingCommand')
+  return {
+    id,
+    title: stringField(record, 'title', 'Title'),
+    busy: boolField(record, 'busy', 'Busy'),
+    pendingCommand: pendingCommand === '' ? undefined : pendingCommand,
+  }
+}
+
+export function normalizeSessionTurnView(value: unknown): SessionTurnView | null {
+  const record = asRecord(value)
+  if (!record) {
+    return null
+  }
+  const question = stringField(record, 'question', 'Question')
+  const answer = stringField(record, 'answer', 'Answer')
+  const rawTraces = record.traces ?? record.Traces
+  const traces: SessionTraceView[] = []
+  if (Array.isArray(rawTraces)) {
+    for (const item of rawTraces) {
+      const trace = asRecord(item)
+      if (!trace) {
+        continue
+      }
+      const command = stringField(trace, 'command', 'Command')
+      if (command === '') {
+        continue
+      }
+      traces.push({
+        command,
+        approved: boolField(trace, 'approved', 'Approved'),
+        output: stringField(trace, 'output', 'Output'),
+      })
+    }
+  }
+  return { question, answer, traces }
+}
+
+export function normalizeSessionList(value: unknown): SessionInfo[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const out: SessionInfo[] = []
+  for (const item of value) {
+    const info = normalizeSessionInfo(item)
+    if (info) {
+      out.push(info)
+    }
+  }
+  return out
+}
+
+export function normalizeSessionTurns(value: unknown): SessionTurnView[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const out: SessionTurnView[] = []
+  for (const item of value) {
+    const turn = normalizeSessionTurnView(item)
+    if (turn) {
+      out.push(turn)
+    }
+  }
+  return out
+}
+
+/** Wails returns multi-value Go results as a slice of non-error outputs. */
+export function parseCurrentSession(value: unknown): {
+  info: SessionInfo
+  turns: SessionTurnView[]
+} {
+  if (Array.isArray(value) && value.length >= 2) {
+    const info = normalizeSessionInfo(value[0])
+    if (info) {
+      return { info, turns: normalizeSessionTurns(value[1]) }
+    }
+  }
+  const record = asRecord(value)
+  if (record) {
+    const info = normalizeSessionInfo(record.info ?? record.Info ?? record)
+    const turns = normalizeSessionTurns(record.turns ?? record.Turns)
+    if (info) {
+      return { info, turns }
+    }
+  }
+  return { info: { id: '', title: '' }, turns: [] }
+}
+
+export function sessionLabel(session: SessionInfo): string {
+  const title = session.title.trim()
+  return title === '' ? 'New Session' : title
+}
+
+export function turnsFromSessionViews(views: SessionTurnView[]): ChatTurn[] {
+  return views.map((view) => ({
+    question: view.question,
+    answer: view.answer,
+    pendingCommand: '',
+    traces: view.traces.map((trace) => ({ ...trace })),
+  }))
+}

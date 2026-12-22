@@ -1,11 +1,22 @@
 # Harness
 
+The Wails chat window and its domain language.
+
+## Language
+
+**Harness**:
 The Wails chat window.
 
-# Tool
+**Session**:
+A saved conversation for one Workspace.
+_Avoid_: chat history, conversation, thread
 
-A host capability the model may request during a chat turn. The v1 Tool is `shell`.
+**Tool**:
+A host capability the model may request during a Turn. The v1 Tool is `shell`.
 
-# Workspace
+**Turn**:
+One question and its answer in a Session, including any Tool traces from that answer.
+_Avoid_: message, request
 
+**Workspace**:
 The host directory that is the Tool's working directory.
