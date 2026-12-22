@@ -78,6 +78,7 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 	}
 
 	assembled := map[int]*assembledToolCall{}
+	var reasoning strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -89,13 +90,14 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
-			return finishOpenAITurn(assembled)
+			return finishOpenAITurn(assembled, reasoning.String())
 		}
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content   string `json:"content"`
-					ToolCalls []struct {
+					ReasoningContent string `json:"reasoning_content"`
+					Content          string `json:"content"`
+					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
@@ -113,6 +115,9 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 			continue
 		}
 		delta := chunk.Choices[0].Delta
+		if delta.ReasoningContent != "" {
+			reasoning.WriteString(delta.ReasoningContent)
+		}
 		if delta.Content != "" {
 			if err := onChunk(delta.Content); err != nil {
 				return modelTurn{}, err
@@ -139,7 +144,7 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 	if err := scanner.Err(); err != nil {
 		return modelTurn{}, err
 	}
-	return finishOpenAITurn(assembled)
+	return finishOpenAITurn(assembled, reasoning.String())
 }
 
 type assembledToolCall struct {
@@ -148,16 +153,16 @@ type assembledToolCall struct {
 	arguments strings.Builder
 }
 
-func finishOpenAITurn(assembled map[int]*assembledToolCall) (modelTurn, error) {
+func finishOpenAITurn(assembled map[int]*assembledToolCall, reasoning string) (modelTurn, error) {
 	call := assembled[0]
 	if call == nil || call.name != shellToolName {
-		return modelTurn{}, nil
+		return modelTurn{ReasoningContent: reasoning}, nil
 	}
 	command, err := shellCommandFromArguments(call.arguments.String())
 	if err != nil {
 		return modelTurn{}, err
 	}
-	return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
+	return modelTurn{ReasoningContent: reasoning, Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
 }
 
 func shellCommandFromArguments(arguments string) (string, error) {
@@ -174,6 +179,9 @@ func openAIPayloadMessage(message chatMessage) map[string]any {
 	payload := map[string]any{
 		"role":    message.Role,
 		"content": message.Content,
+	}
+	if message.Role == "assistant" && message.ReasoningContent != "" {
+		payload["reasoning_content"] = message.ReasoningContent
 	}
 	if message.ToolCallID != "" {
 		payload["tool_call_id"] = message.ToolCallID

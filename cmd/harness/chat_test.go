@@ -1978,10 +1978,11 @@ func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
 }
 
 type openAIChatMessage struct {
-	Role       string              `json:"role"`
-	Content    string              `json:"content"`
-	ToolCallID string              `json:"tool_call_id"`
-	ToolCalls  []openAIToolCallMsg `json:"tool_calls"`
+	Role             string              `json:"role"`
+	Content          string              `json:"content"`
+	ReasoningContent string              `json:"reasoning_content"`
+	ToolCallID       string              `json:"tool_call_id"`
+	ToolCalls        []openAIToolCallMsg `json:"tool_calls"`
 }
 
 type openAIToolCallMsg struct {
