@@ -90,9 +90,9 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     releaseAsk?.()
   })
 
-  async function mountApp() {
+  async function mountApp(attachTo?: HTMLElement) {
     const { default: App } = await import('./App.vue')
-    wrapper = mount(App)
+    wrapper = mount(App, attachTo ? { attachTo } : undefined)
     await flushPromises()
     return wrapper
   }
@@ -238,7 +238,7 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
       .toEqual(['beta'])
   }, 15_000)
 
-  it('Tab-completes the focused Skill without submitting', async () => {
+  it('Tab-completes the focused Skill at the token position without submitting', async () => {
     const app = await mountApp()
     const question = app.find('#question')
 
@@ -250,6 +250,40 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect((question.element as HTMLTextAreaElement).value).toBe('/grill-with-docs ')
     expect(app.find('[data-skill-picker]').exists()).toBe(false)
     expect(askCalls).toEqual([])
+
+    await question.setValue('please /co now')
+    await flushPromises()
+    const el = question.element as HTMLTextAreaElement
+    el.selectionStart = el.selectionEnd = 'please /co'.length
+    await question.trigger('keydown', { key: 'Tab' })
+    await flushPromises()
+
+    expect(el.value).toBe('please /code-review now')
+    expect(el.selectionStart).toBe('please /code-review '.length)
+    expect(askCalls).toEqual([])
+  }, 15_000)
+
+  it('focuses the top match by default and moves focus with Up/Down', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    await question.setValue('/')
+    await flushPromises()
+    const selected = () =>
+      app.find('[data-skill-option][aria-selected="true"]').attributes('data-skill-option')
+    expect(selected()).toBe('code-review')
+
+    await question.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(selected()).toBe('golang-api')
+
+    await question.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(selected()).toBe('grill-with-docs')
+
+    await question.trigger('keydown', { key: 'ArrowUp' })
+    await flushPromises()
+    expect(selected()).toBe('golang-api')
   }, 15_000)
 
   it('moves picker focus with arrow keys and Enter accepts instead of sending', async () => {
@@ -266,17 +300,60 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect(askCalls).toEqual([])
   }, 15_000)
 
-  it('accepts a Skill clicked in the picker', async () => {
-    const app = await mountApp()
+  it('accepts a Skill clicked in the picker, keeping focus and cursor after the name', async () => {
+    const app = await mountApp(document.body)
     const question = app.find('#question')
+    const el = question.element as HTMLTextAreaElement
 
-    await question.setValue('/re')
+    await question.setValue('ask /re')
     await flushPromises()
     await app.find('[data-skill-option="review"]').trigger('click')
     await flushPromises()
 
-    expect((question.element as HTMLTextAreaElement).value).toBe('/review ')
+    expect(el.value).toBe('ask /review ')
+    expect(el.selectionStart).toBe('ask /review '.length)
+    expect(document.activeElement).toBe(el)
     expect(app.find('[data-skill-picker]').exists()).toBe(false)
+  }, 15_000)
+
+  it('submits on Enter when the token is already an exact Skill name', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    await question.setValue('/review')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(true)
+
+    await question.trigger('keydown', { key: 'Enter' })
+    await askStarted
+    await flushPromises()
+
+    expect(askCalls).toEqual([['/review', 1]])
+  }, 15_000)
+
+  it('does nothing on Tab with no matching Skill while a Skill command token is active', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+    const el = question.element as HTMLTextAreaElement
+    el.focus()
+
+    await question.setValue('/zzz')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(false)
+
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    el.dispatchEvent(event)
+    await flushPromises()
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(el.value).toBe('/zzz')
+    expect(askCalls).toEqual([])
+
+    await question.setValue('plain text')
+    await flushPromises()
+    const plainTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    el.dispatchEvent(plainTab)
+    expect(plainTab.defaultPrevented).toBe(false)
   }, 15_000)
 
   it('closes the picker on Escape without changing text, then Enter sends', async () => {

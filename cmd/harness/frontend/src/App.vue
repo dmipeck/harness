@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -73,6 +73,7 @@ const skills = ref<SkillInfo[]>([])
 const skillPickerDismissed = ref(false)
 const focusedSkillIndex = ref(0)
 const cursorPosition = ref(0)
+const questionInput = ref<ComponentPublicInstance | null>(null)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 const skillToken = computed(() => skillTokenAt(question.value, cursorPosition.value))
@@ -625,17 +626,32 @@ function submitForm() {
 }
 
 function acceptSkill(skill: SkillInfo) {
-  question.value = `/${skill.name} `
-  cursorPosition.value = question.value.length
+  const target = questionInput.value?.$el
+  if (target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = target.selectionStart ?? target.value.length
+  }
+  const token = skillToken.value
+  if (!token) {
+    return
+  }
+  const insertion = `/${skill.name} `
+  const value = question.value
+  const before = value.slice(0, token.start)
+  let after = value.slice(token.end)
+  if (after.startsWith(' ')) {
+    after = after.slice(1)
+  }
+  question.value = `${before}${insertion}${after}`
+  const cursor = before.length + insertion.length
+  cursorPosition.value = cursor
   skillPickerDismissed.value = true
   focusedSkillIndex.value = 0
   void nextTick(() => {
-    const target = document.getElementById('question')
+    const target = questionInput.value?.$el
     if (target instanceof HTMLTextAreaElement) {
-      const end = question.value.length
       target.focus()
-      target.selectionStart = end
-      target.selectionEnd = end
+      target.selectionStart = cursor
+      target.selectionEnd = cursor
     }
   })
 }
@@ -652,13 +668,17 @@ function onComposerKeydown(event: KeyboardEvent) {
   if (event.isComposing) {
     return
   }
-  if (skillPickerOpen.value) {
-    if (event.key === 'ArrowDown') {
+  if (event.target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = event.target.selectionStart ?? event.target.value.length
+  }
+  const token = skillToken.value
+  if (token !== null) {
+    if (skillPickerOpen.value && event.key === 'ArrowDown') {
       event.preventDefault()
       moveSkillFocus(1)
       return
     }
-    if (event.key === 'ArrowUp') {
+    if (skillPickerOpen.value && event.key === 'ArrowUp') {
       event.preventDefault()
       moveSkillFocus(-1)
       return
@@ -670,19 +690,30 @@ function onComposerKeydown(event: KeyboardEvent) {
     }
     if (event.key === 'Tab') {
       event.preventDefault()
-      const skill = focusedSkill.value
-      if (skill) {
-        acceptSkill(skill)
+      if (skillPickerOpen.value) {
+        const skill = focusedSkill.value
+        if (skill) {
+          acceptSkill(skill)
+        }
       }
       return
     }
-    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      event.preventDefault()
-      const skill = focusedSkill.value
-      if (skill) {
-        acceptSkill(skill)
+    if (
+      skillPickerOpen.value
+      && event.key === 'Enter'
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.shiftKey
+    ) {
+      const exact = skills.value.some((skill) => skill.name === token.query)
+      if (!exact) {
+        const skill = focusedSkill.value
+        if (skill) {
+          event.preventDefault()
+          acceptSkill(skill)
+          return
+        }
       }
-      return
     }
   }
   if (event.key !== 'Enter') {
@@ -892,6 +923,7 @@ function onComposerKeydown(event: KeyboardEvent) {
           </ul>
           <Textarea
             id="question"
+            ref="questionInput"
             v-model="question"
             class="min-h-16 w-full resize-none"
             placeholder="Ask a question"
