@@ -698,7 +698,7 @@ function onComposerKeydown(event: KeyboardEvent) {
       moveSkillFocus(-1)
       return
     }
-    if (event.key === 'Escape') {
+    if (skillPickerOpen.value && event.key === 'Escape') {
       event.preventDefault()
       skillPickerDismissed.value = true
       return

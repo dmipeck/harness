@@ -412,6 +412,32 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect(askCalls).toEqual([['/re', 1]])
   }, 15_000)
 
+  it('does not swallow Escape while the picker is closed', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+    const el = question.element as HTMLTextAreaElement
+
+    await question.setValue('/re')
+    await flushPromises()
+    const openEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    el.dispatchEvent(openEscape)
+    await flushPromises()
+    expect(openEscape.defaultPrevented).toBe(true)
+    expect(app.find('[data-skill-picker]').exists()).toBe(false)
+
+    const dismissedEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    el.dispatchEvent(dismissedEscape)
+    await flushPromises()
+    expect(dismissedEscape.defaultPrevented).toBe(false)
+
+    await question.setValue('/zzz')
+    await flushPromises()
+    const noMatchEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    el.dispatchEvent(noMatchEscape)
+    await flushPromises()
+    expect(noMatchEscape.defaultPrevented).toBe(false)
+  }, 15_000)
+
   it('hides the picker when no Skill matches and Enter sends the typed text', async () => {
     const app = await mountApp()
     const question = app.find('#question')
