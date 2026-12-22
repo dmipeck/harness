@@ -136,6 +136,7 @@ type toolTrace struct {
 	Command          string `json:"command,omitempty"`
 	Approved         bool   `json:"approved,omitempty"`
 	Output           string `json:"output,omitempty"`
+	Error            string `json:"error,omitempty"`
 	Skill            string `json:"skill,omitempty"`
 	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
@@ -311,6 +312,10 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		}
 		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {
+			if trace.Command != "" {
+				trace.ReasoningContent = outcome.ReasoningContent
+				traces = append(traces, trace)
+			}
 			err = toolErr
 			break
 		}
@@ -499,23 +504,53 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 		return toolTrace{}, false, nil
 	}
 
-	approved := decision == decisionApprove
-	output := shellRejected
+	callID := tool.ID
+	if callID == "" {
+		callID = "call_shell"
+	}
+	trace := toolTrace{
+		Kind:     traceKindShell,
+		ID:       callID,
+		Command:  tool.Command,
+		Approved: decision == decisionApprove,
+		Output:   shellRejected,
+	}
+	approved := trace.Approved
 	if approved {
 		workspace := s.shellWorkspace()
 		if workspaceMissing(workspace) {
-			return toolTrace{}, false, errMissingWorkspace
+			trace.Output = errMissingWorkspace.Error()
+			trace.Error = errMissingWorkspace.Error()
+			return trace, false, errMissingWorkspace
 		}
-		var err error
-		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
+		output, runErr := runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
 			s.emit(eventShellChunk, shellChunkEvent{
 				SessionID: sessionID,
 				Command:   tool.Command,
 				Chunk:     chunk,
 			})
 		})
-		if err != nil {
-			return toolTrace{}, false, err
+		s.mu.Lock()
+		entry = s.sessions[sessionID]
+		wasCanceled = entry != nil && entry.canceledTurn == turn
+		s.mu.Unlock()
+		if wasCanceled || ctx.Err() != nil {
+			return toolTrace{}, false, nil
+		}
+		if runErr != nil {
+			if cmdErr, ok := runErr.(*shellCommandError); ok {
+				trace.Output = cmdErr.Output
+				if strings.TrimSpace(trace.Output) == "" {
+					trace.Output = cmdErr.Error()
+				}
+				trace.Error = cmdErr.Error()
+			} else {
+				trace.Output = runErr.Error()
+				trace.Error = runErr.Error()
+				return trace, false, runErr
+			}
+		} else {
+			trace.Output = output
 		}
 	}
 	s.mu.Lock()
@@ -529,19 +564,9 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 		SessionID: sessionID,
 		Command:   tool.Command,
 		Approved:  approved,
-		Output:    output,
+		Output:    trace.Output,
 	})
-	callID := tool.ID
-	if callID == "" {
-		callID = "call_shell"
-	}
-	return toolTrace{
-		Kind:     traceKindShell,
-		ID:       callID,
-		Command:  tool.Command,
-		Approved: approved,
-		Output:   output,
-	}, true, nil
+	return trace, true, nil
 }
 
 func (s *ChatService) shellWorkspace() string {
