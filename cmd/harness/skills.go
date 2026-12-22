@@ -311,6 +311,24 @@ func (s *ChatService) ListSkills() []SkillInfo {
 	return infos
 }
 
+func skillToolResult(name string, skills map[string]skill) string {
+	sk, ok := skills[name]
+	if !ok {
+		return fmt.Sprintf("Error: unknown Skill %q.", name)
+	}
+	if !sk.modelInvocable() {
+		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
+	}
+	fresh, _, ok := loadSkillFile(filepath.Join(sk.Dir, skillFileName))
+	if !ok {
+		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
+	}
+	if !fresh.modelInvocable() {
+		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
+	}
+	return fresh.inlineBlock()
+}
+
 func (s *ChatService) skillRootsLocked(workspace string) []string {
 	if s.skillRoots != nil {
 		return s.skillRoots(workspace)

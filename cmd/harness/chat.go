@@ -40,12 +40,14 @@ type toolCall struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
 type toolRequest struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
@@ -261,6 +263,21 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		}
 		if outcome.Tool == nil {
 			break
+		}
+		if outcome.Tool.Name == skillToolName {
+			callID := outcome.Tool.ID
+			if callID == "" {
+				callID = "call_skill"
+			}
+			messages = append(messages,
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					ID:    callID,
+					Name:  skillToolName,
+					Skill: outcome.Tool.Skill,
+				}}},
+				chatMessage{Role: "tool", Content: skillToolResult(outcome.Tool.Skill, skillsByName), ToolCallID: callID},
+			)
+			continue
 		}
 		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {

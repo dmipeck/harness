@@ -2053,8 +2053,12 @@ func writeOpenAISSE(w http.ResponseWriter, chunks ...string) {
 }
 
 func writeOpenAIToolCallSSE(w http.ResponseWriter, id string, argumentChunks ...string) {
+	writeOpenAIToolCallNameSSE(w, id, shellToolName, argumentChunks...)
+}
+
+func writeOpenAIToolCallNameSSE(w http.ResponseWriter, id, name string, argumentChunks ...string) {
 	w.Header().Set("Content-Type", "text/event-stream")
-	writeOpenAIToolDelta(w, id, "shell", "")
+	writeOpenAIToolDelta(w, id, name, "")
 	for _, chunk := range argumentChunks {
 		writeOpenAIToolDelta(w, "", "", chunk)
 	}
@@ -2368,6 +2372,8 @@ func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage,
 type fakeToolStep struct {
 	chunks  []string
 	command string
+	skill   string
+	before  func()
 	err     error
 }
 
@@ -2385,6 +2391,9 @@ func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChu
 	}
 	step := s.steps[s.next]
 	s.next++
+	if step.before != nil {
+		step.before()
+	}
 	for _, chunk := range step.chunks {
 		if err := onChunk(chunk); err != nil {
 			return modelTurn{}, err
@@ -2395,6 +2404,9 @@ func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChu
 	}
 	if step.command != "" {
 		return modelTurn{Tool: &toolRequest{ID: "call_shell", Name: shellToolName, Command: step.command}}, nil
+	}
+	if step.skill != "" {
+		return modelTurn{Tool: &toolRequest{ID: "call_skill", Name: skillToolName, Skill: step.skill}}, nil
 	}
 	return modelTurn{}, nil
 }
