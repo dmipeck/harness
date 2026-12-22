@@ -207,14 +207,12 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
 	promptWorkspace := s.workspace
-	skillsByName := map[string]skill{}
-	if len(parseSkillCommands(question)) > 0 || transcriptNeedsSkills(entry.Transcript) {
-		workspace := s.workspace
-		if workspace == "" {
-			workspace = defaultWorkspace()
-		}
-		skillsByName = discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked()).byName()
+	workspace := s.workspace
+	if workspace == "" {
+		workspace = defaultWorkspace()
 	}
+	scan := discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked())
+	skillsByName := scan.byName()
 	record := chatTurn{Question: question, Skills: skillCommandNames(question, skillsByName)}
 	messages := transcriptMessages(entry.Transcript, skillsByName)
 	messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(question, skillsByName)})
@@ -230,7 +228,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
-	if system := s.systemPrompt(promptWorkspace); system != "" {
+	if system := s.systemPrompt(promptWorkspace, scan.Skills); system != "" {
 		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
 	}
 

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -14,12 +16,37 @@ const (
 
 // systemPrompt composes one Turn's system message from the Workspace instruction
 // tiers; later sections such as the Skill catalog follow the same ordering.
-func (s *ChatService) systemPrompt(workspace string) string {
-	sections := make([]string, 0, 1)
+func (s *ChatService) systemPrompt(workspace string, skills []skill) string {
+	sections := make([]string, 0, 2)
 	if instructions := loadAgentsInstructions(workspace); instructions != "" {
 		sections = append(sections, instructions)
 	}
+	if catalog := renderSkillCatalog(skills); catalog != "" {
+		sections = append(sections, catalog)
+	}
 	return strings.Join(sections, "\n\n")
+}
+
+func renderSkillCatalog(skills []skill) string {
+	invocable := make([]skill, 0, len(skills))
+	for _, sk := range skills {
+		if sk.modelInvocable() {
+			invocable = append(invocable, sk)
+		}
+	}
+	if len(invocable) == 0 {
+		return ""
+	}
+	sort.SliceStable(invocable, func(i, j int) bool {
+		return invocable[i].Name < invocable[j].Name
+	})
+	var b strings.Builder
+	b.WriteString("## Skills\n\n")
+	b.WriteString("Call the `skill` Tool with a Skill's name when a task matches one of these Skills.\n\n")
+	for _, sk := range invocable {
+		b.WriteString(fmt.Sprintf("- `%s`: %s\n", sk.Name, sk.Description))
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func loadAgentsInstructions(workspace string) string {
