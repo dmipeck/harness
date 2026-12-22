@@ -42,6 +42,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.CommandTimeout != 0 {
 		t.Errorf("command timeout = %s, want off", cfg.CommandTimeout)
 	}
+	if cfg.SkillsMaxDepth != 4 {
+		t.Errorf("skills max depth = %d, want 4", cfg.SkillsMaxDepth)
+	}
 }
 
 func TestLoadConfigFromFile(t *testing.T) {
@@ -201,6 +204,64 @@ func TestLoadConfigCommandTimeoutEnvOverridesFile(t *testing.T) {
 	}
 	if cfg.CommandTimeout != time.Second {
 		t.Errorf("command timeout = %s, want 1s", cfg.CommandTimeout)
+	}
+}
+
+func TestLoadConfigSkillsMaxDepthFromFile(t *testing.T) {
+	path := writeConfig(t, "skills:\n  max_depth: 2\n")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SkillsMaxDepth != 2 {
+		t.Errorf("skills max depth = %d, want 2", cfg.SkillsMaxDepth)
+	}
+}
+
+func TestLoadConfigSkillsMaxDepthEnvOverridesFile(t *testing.T) {
+	path := writeConfig(t, "skills:\n  max_depth: 2\n")
+	t.Setenv("HARNESS_SKILLS_MAX_DEPTH", "5")
+	cmd := mustRootCmd(t, "--config", path)
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SkillsMaxDepth != 5 {
+		t.Errorf("skills max depth = %d, want 5", cfg.SkillsMaxDepth)
+	}
+}
+
+func TestLoadConfigRejectsNonPositiveSkillsMaxDepth(t *testing.T) {
+	t.Run("file zero", func(t *testing.T) {
+		path := writeConfig(t, "skills:\n  max_depth: 0\n")
+		if _, err := loadConfig(mustRootCmd(t, "--config", path)); err == nil {
+			t.Fatal("expected error for non-positive skills.max_depth")
+		}
+	})
+	t.Run("file negative", func(t *testing.T) {
+		path := writeConfig(t, "skills:\n  max_depth: -1\n")
+		if _, err := loadConfig(mustRootCmd(t, "--config", path)); err == nil {
+			t.Fatal("expected error for negative skills.max_depth")
+		}
+	})
+	t.Run("env zero", func(t *testing.T) {
+		t.Setenv("HARNESS_SKILLS_MAX_DEPTH", "0")
+		if _, err := loadConfig(mustRootCmd(t)); err == nil {
+			t.Fatal("expected error for non-positive HARNESS_SKILLS_MAX_DEPTH")
+		}
+	})
+}
+
+func TestLoadConfigSkillsMaxDepthHasNoCLIFlag(t *testing.T) {
+	cmd := newRootCmd()
+	for _, name := range []string{"skills.max_depth", "skills.max-depth", "max-depth", "max_depth"} {
+		if cmd.Flags().Lookup(name) != nil {
+			t.Errorf("unexpected CLI flag %q", name)
+		}
+	}
+	if err := cmd.ParseFlags([]string{"--max-depth", "2"}); err == nil {
+		t.Fatal("expected unknown --max-depth flag error")
 	}
 }
 

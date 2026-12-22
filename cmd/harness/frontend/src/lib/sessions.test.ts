@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  normalizeSessionTurnView,
   parseCurrentSession,
   sessionLabel,
   turnsFromSessionViews,
@@ -34,6 +35,53 @@ describe('turnsFromSessionViews', () => {
         pendingCommand: '',
         traces: [{ command: 'ls', approved: true, output: 'a.txt' }],
       },
+    ])
+  })
+
+  it('keeps skill traces beside shell traces', () => {
+    const views: SessionTurnView[] = [
+      {
+        question: 'use review',
+        answer: 'done',
+        traces: [
+          { kind: 'skill', skill: 'review' },
+          { command: 'ls', approved: true, output: 'a.txt' },
+        ],
+      },
+    ]
+    expect(turnsFromSessionViews(views)).toEqual([
+      {
+        question: 'use review',
+        answer: 'done',
+        reasoningBlocks: [],
+        pendingCommand: '',
+        traces: [
+          { kind: 'skill', skill: 'review' },
+          { command: 'ls', approved: true, output: 'a.txt' },
+        ],
+      },
+    ])
+  })
+})
+
+describe('normalizeSessionTurnView traces', () => {
+  it('keeps skill traces and old and new shell traces', () => {
+    const turn = normalizeSessionTurnView({
+      question: 'use review',
+      answer: 'done',
+      traces: [
+        { command: 'ls', approved: true, output: 'a.txt' },
+        { kind: 'shell', command: 'pwd', approved: false, output: 'Rejected' },
+        { kind: 'skill', skill: 'review' },
+        { Kind: 'skill', Skill: 'grill' },
+        { kind: 'shell', command: '', approved: false, output: '' },
+      ],
+    })
+    expect(turn?.traces).toEqual([
+      { command: 'ls', approved: true, output: 'a.txt' },
+      { command: 'pwd', approved: false, output: 'Rejected' },
+      { kind: 'skill', skill: 'review' },
+      { kind: 'skill', skill: 'grill' },
     ])
   })
 })

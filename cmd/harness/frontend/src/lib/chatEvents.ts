@@ -49,6 +49,21 @@ export function eventErrorText(data: unknown): string {
   return ''
 }
 
+/** Reads the Skill name from chat:skill-trace payloads. */
+export function eventSkillName(data: unknown): string {
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  const value = data as Record<string, unknown>
+  if (typeof value.skill === 'string') {
+    return value.skill
+  }
+  if (typeof value.Skill === 'string') {
+    return value.Skill
+  }
+  return ''
+}
+
 /** Reads step and streamed reasoning text from chat:reasoning-chunk payloads. */
 export function eventReasoningChunk(data: unknown): { step: number, chunk: string } | null {
   if (!data || typeof data !== 'object') {

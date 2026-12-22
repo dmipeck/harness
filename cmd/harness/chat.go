@@ -16,8 +16,12 @@ const (
 	eventShellRequest   = "chat:shell-request"
 	eventShellChunk     = "chat:shell-chunk"
 	eventShellResult    = "chat:shell-result"
+	eventSkillTrace     = "chat:skill-trace"
 
 	shellToolName  = "shell"
+	skillToolName  = "skill"
+	traceKindShell = "shell"
+	traceKindSkill = "skill"
 	shellRejected  = "The command was rejected."
 	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
@@ -41,13 +45,11 @@ type toolCall struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
-type toolRequest struct {
-	ID      string
-	Name    string
-	Command string
-}
+// toolRequest is the model stream's decoded Tool request; it shares the Tool call field set.
+type toolRequest = toolCall
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
 type modelTurn struct {
@@ -100,6 +102,12 @@ type shellResultEvent struct {
 	Output    string `json:"output"`
 }
 
+// skillTraceEvent announces a model-invoked Skill so the transcript can show it live.
+type skillTraceEvent struct {
+	SessionID string `json:"sessionId"`
+	Skill     string `json:"skill"`
+}
+
 type commandDecision int
 
 const (
@@ -115,17 +123,20 @@ type modelStream interface {
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
 	Question  string
+	Skills    []string
 	Answer    string
 	Reasoning string
-	Traces    []shellTrace
+	Traces    []toolTrace
 }
 
-// shellTrace is one approved or rejected command kept with a finished turn.
-type shellTrace struct {
-	ID               string
-	Command          string
-	Approved         bool
-	Output           string
+// toolTrace is one shell or skill Tool request kept with a finished turn.
+type toolTrace struct {
+	Kind             string `json:"kind,omitempty"`
+	ID               string `json:"id,omitempty"`
+	Command          string `json:"command,omitempty"`
+	Approved         bool   `json:"approved,omitempty"`
+	Output           string `json:"output,omitempty"`
+	Skill            string `json:"skill,omitempty"`
 	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
@@ -141,6 +152,8 @@ type ChatService struct {
 	sessions       map[string]*sessionEntry
 	nextTurn       int
 	commandTimeout time.Duration
+	skillRoots     func(workspace string) []string
+	skillsMaxDepth int
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -215,9 +228,16 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
-	messages := transcriptMessages(entry.Transcript)
-	messages = append(messages, chatMessage{Role: "user", Content: question})
-	entry.Transcript = append(entry.Transcript, chatTurn{Question: question})
+	workspace := s.workspace
+	if workspace == "" {
+		workspace = defaultWorkspace()
+	}
+	scan := discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked())
+	skillsByName := scan.byName()
+	record := chatTurn{Question: question, Skills: skillCommandNames(question, skillsByName)}
+	messages := transcriptMessages(entry.Transcript, skillsByName)
+	messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(question, skillsByName)})
+	entry.Transcript = append(entry.Transcript, record)
 	index := len(entry.Transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.activeTurn = turn
@@ -229,10 +249,13 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
+	if system := s.systemPrompt(workspace, scan.Skills); system != "" {
+		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
+	}
 
 	var answer strings.Builder
 	var answerReasoning string
-	var traces []shellTrace
+	var traces []toolTrace
 	var err error
 	step := 0
 	for {
@@ -264,6 +287,27 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if outcome.Tool == nil {
 			answerReasoning = outcome.ReasoningContent
 			break
+		}
+		if outcome.Tool.Name == skillToolName {
+			callID := outcome.Tool.ID
+			if callID == "" {
+				callID = "call_skill"
+			}
+			traces = append(traces, toolTrace{
+				Kind:  traceKindSkill,
+				ID:    callID,
+				Skill: outcome.Tool.Skill,
+			})
+			s.emit(eventSkillTrace, skillTraceEvent{SessionID: sessionID, Skill: outcome.Tool.Skill})
+			messages = append(messages,
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					ID:    callID,
+					Name:  skillToolName,
+					Skill: outcome.Tool.Skill,
+				}}},
+				chatMessage{Role: "tool", Content: skillToolResult(outcome.Tool.Skill, skillsByName), ToolCallID: callID},
+			)
+			continue
 		}
 		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {
@@ -418,7 +462,7 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (shellTrace, bool, error) {
+func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (toolTrace, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	entry := s.sessions[sessionID]
@@ -439,7 +483,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			entry.pendingCommand = ""
 		}
 		s.mu.Unlock()
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	s.mu.Lock()
@@ -452,7 +496,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	}
 	s.mu.Unlock()
 	if wasCanceled {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	approved := decision == decisionApprove
@@ -460,7 +504,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if approved {
 		workspace := s.shellWorkspace()
 		if workspaceMissing(workspace) {
-			return shellTrace{}, false, errMissingWorkspace
+			return toolTrace{}, false, errMissingWorkspace
 		}
 		var err error
 		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
@@ -471,7 +515,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			})
 		})
 		if err != nil {
-			return shellTrace{}, false, err
+			return toolTrace{}, false, err
 		}
 	}
 	s.mu.Lock()
@@ -479,7 +523,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	wasCanceled = entry != nil && entry.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled || ctx.Err() != nil {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		SessionID: sessionID,
@@ -491,7 +535,8 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if callID == "" {
 		callID = "call_shell"
 	}
-	return shellTrace{
+	return toolTrace{
+		Kind:     traceKindShell,
 		ID:       callID,
 		Command:  tool.Command,
 		Approved: approved,
@@ -517,15 +562,29 @@ func (s *ChatService) liveTranscript() []chatTurn {
 	return append([]chatTurn(nil), entry.Transcript...)
 }
 
-func transcriptMessages(turns []chatTurn) []chatMessage {
+func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage {
 	messages := make([]chatMessage, 0, len(turns)*2)
 	for _, turn := range turns {
 		if turn.Answer == "" {
 			continue
 		}
-		messages = append(messages, chatMessage{Role: "user", Content: turn.Question})
+		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
+			if trace.Kind == traceKindSkill {
+				if callID == "" {
+					callID = "call_skill"
+				}
+				messages = append(messages,
+					chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+						ID:    callID,
+						Name:  skillToolName,
+						Skill: trace.Skill,
+					}}},
+					chatMessage{Role: "tool", Content: skillReplayResult(trace.Skill, skills), ToolCallID: callID},
+				)
+				continue
+			}
 			if callID == "" {
 				callID = "call_shell"
 			}
