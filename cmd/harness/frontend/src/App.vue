@@ -1,39 +1,74 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { eventChunkText, eventErrorText, eventReasoningChunk, eventSessionId } from '@/lib/chatEvents'
-import { createSessionApi } from '@/lib/sessionApi'
+import { eventChunkText, eventErrorText, eventSessionId } from '@/lib/chatEvents'
+import { createSessionApi, type SkillInfo } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
   type SessionInfo,
-  type SessionTraceView,
   type SessionTurnView,
+  type ShellTraceView,
+  type SkillTraceView,
 } from '@/lib/sessions'
 
-type ShellTrace = SessionTraceView & { running?: boolean }
+type ShellTrace = ShellTraceView & { running?: boolean }
+type TurnTrace = ShellTrace | SkillTraceView
 
 type Turn = {
   question: string
   answer: string
-  reasoningBlocks: string[]
   pendingCommand: string
-  traces: ShellTrace[]
+  traces: TurnTrace[]
+}
+
+function isSkillTrace(trace: TurnTrace): trace is SkillTraceView {
+  return trace.kind === 'skill'
 }
 
 function turnHasRunningTrace(turn: Turn) {
-  return turn.traces.some((trace) => trace.running === true)
+  return turn.traces.some((trace) => !isSkillTrace(trace) && trace.running === true)
 }
 
 function findRunningTrace(turn: Turn, command?: string): ShellTrace | undefined {
-  return [...turn.traces].reverse().find((trace) => {
-    if (trace.running !== true) {
+  return [...turn.traces].reverse().find((trace): trace is ShellTrace => {
+    if (isSkillTrace(trace) || trace.running !== true) {
       return false
     }
     return command === undefined || trace.command === command
   })
+}
+
+type SkillToken = {
+  start: number
+  end: number
+  query: string
+}
+
+function isSkillNameChar(char: string): boolean {
+  return /^[a-z0-9-]$/.test(char)
+}
+
+function skillTokenAt(text: string, cursor: number): SkillToken | null {
+  const pos = Math.max(0, Math.min(cursor, text.length))
+  let start = pos
+  while (start > 0 && !/\s/.test(text[start - 1] ?? '')) {
+    start--
+  }
+  if (text[start] !== '/') {
+    return null
+  }
+  let end = start + 1
+  while (end < text.length && isSkillNameChar(text[end] ?? '')) {
+    end++
+  }
+  const next = text[start + 1] ?? ''
+  if (next !== '' && !/\s/.test(next) && !isSkillNameChar(next)) {
+    return null
+  }
+  return { start, end, query: text.slice(start + 1, end) }
 }
 
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
@@ -47,8 +82,60 @@ const acceptingAnswer = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
 const workspace = ref('')
+const skills = ref<SkillInfo[]>([])
+const skillPickerDismissed = ref(false)
+const focusedSkillIndex = ref(0)
+const cursorPosition = ref(0)
+const questionInput = ref<ComponentPublicInstance | null>(null)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
+const skillToken = computed(() => skillTokenAt(question.value, cursorPosition.value))
+const matchingSkills = computed(() => {
+  const token = skillToken.value
+  if (!token) {
+    return []
+  }
+  return skills.value
+    .filter((skill) => skill.name.startsWith(token.query))
+    .sort((a, b) => a.name.localeCompare(b.name))
+})
+const skillPickerOpen = computed(() =>
+  skillToken.value !== null && !skillPickerDismissed.value && matchingSkills.value.length > 0,
+)
+const focusedSkill = computed(() => {
+  if (!skillPickerOpen.value) {
+    return undefined
+  }
+  return matchingSkills.value[Math.min(focusedSkillIndex.value, matchingSkills.value.length - 1)]
+})
+const skillTokenKey = computed(() => {
+  const token = skillToken.value
+  return token ? `${token.start}:${token.query}` : null
+})
+
+function syncCursorFromElement(target: EventTarget | null | undefined) {
+  if (target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = target.selectionStart ?? target.value.length
+  }
+}
+
+function syncCursorPosition(event?: Event) {
+  syncCursorFromElement(event?.target)
+}
+
+watch(skillTokenKey, (key, previous) => {
+  focusedSkillIndex.value = 0
+  skillPickerDismissed.value = false
+  if (key !== null && previous === null) {
+    void refreshSkills()
+  }
+})
+
+watch(skillPickerDismissed, (dismissed, wasDismissed) => {
+  if (wasDismissed && !dismissed && skillToken.value !== null) {
+    void refreshSkills()
+  }
+})
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
 const nextTurnBySession: Record<string, number> = {}
 const currentTurnBySession: Record<string, number> = {}
@@ -90,6 +177,14 @@ async function refreshSessions() {
   sessions.value = await sessionApi.listSessions()
 }
 
+async function refreshSkills() {
+  try {
+    skills.value = await sessionApi.listSkills()
+  } catch {
+    skills.value = []
+  }
+}
+
 function applySessionViews(info: SessionInfo, views: SessionTurnView[]) {
   activeSessionId.value = info.id
   turns.value = turnsFromSessionViews(views)
@@ -105,7 +200,7 @@ async function loadCurrentSession() {
   workspace.value = await sessionApi.currentWorkspace()
   const { info, turns: views } = await sessionApi.currentSession()
   applySessionViews(info, views)
-  await refreshSessions()
+  await Promise.all([refreshSessions(), refreshSkills()])
 }
 
 async function changeWorkspace(path: string) {
@@ -116,7 +211,7 @@ async function changeWorkspace(path: string) {
     workspace.value = await sessionApi.currentWorkspace()
     applySessionViews(info, views)
     acceptingAnswer.value = streaming.value
-    await refreshSessions()
+    await Promise.all([refreshSessions(), refreshSkills()])
   } catch (err) {
     error.value = err instanceof Error && err.message !== ''
       ? err.message
@@ -261,7 +356,6 @@ function appendShellChunk(turn: Turn, command: string, chunk: string) {
 }
 
 let stopChunk: (() => void) | undefined
-let stopReasoningChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
 let stopShellRequest: (() => void) | undefined
 let stopShellChunk: (() => void) | undefined
@@ -280,22 +374,6 @@ onMounted(() => {
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.answer += chunk
-    }
-  })
-  stopReasoningChunk = Events.On('chat:reasoning-chunk', (event) => {
-    const sessionId = eventSessionId(event.data)
-    if (sessionId !== '' && sessionId !== activeSessionId.value) {
-      return
-    }
-    if (!acceptingAnswer.value) {
-      return
-    }
-    const payload = eventReasoningChunk(event.data)
-    const current = turns.value[turns.value.length - 1]
-    if (current && payload) {
-      const blocks = [...current.reasoningBlocks]
-      blocks[payload.step] = (blocks[payload.step] ?? '') + payload.chunk
-      current.reasoningBlocks = blocks
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
@@ -372,7 +450,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopChunk?.()
-  stopReasoningChunk?.()
   stopError?.()
   stopShellRequest?.()
   stopShellChunk?.()
@@ -389,7 +466,7 @@ function removeQueued(index: number) {
 async function askQuestions(questions: string[], fromQueue = false) {
   const sessionId = activeSessionId.value
   const text = questions.join('\n')
-  turns.value.push({ question: text, answer: '', reasoningBlocks: [], pendingCommand: '', traces: [] })
+  turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
@@ -526,7 +603,7 @@ async function cancelAnswer() {
       if (current) {
         current.pendingCommand = ''
         for (const trace of current.traces) {
-          if (trace.running) {
+          if (!isSkillTrace(trace) && trace.running) {
             trace.running = false
           }
         }
@@ -564,8 +641,95 @@ function submitForm() {
   void flushQueued()
 }
 
+function acceptSkill(skill: SkillInfo) {
+  syncCursorFromElement(questionInput.value?.$el as EventTarget | null | undefined)
+  const token = skillToken.value
+  if (!token) {
+    return
+  }
+  const value = question.value
+  const before = value.slice(0, token.start)
+  let after = value.slice(token.end)
+  const insertion = after === '' || /^\s/.test(after)
+    ? `/${skill.name} `
+    : `/${skill.name}`
+  if (after.startsWith(' ')) {
+    after = after.slice(1)
+  }
+  question.value = `${before}${insertion}${after}`
+  const cursor = before.length + insertion.length
+  cursorPosition.value = cursor
+  skillPickerDismissed.value = true
+  focusedSkillIndex.value = 0
+  void nextTick(() => {
+    const target = questionInput.value?.$el
+    if (target instanceof HTMLTextAreaElement) {
+      target.focus()
+      target.selectionStart = cursor
+      target.selectionEnd = cursor
+    }
+  })
+}
+
+function moveSkillFocus(delta: number) {
+  const total = matchingSkills.value.length
+  if (total === 0) {
+    return
+  }
+  focusedSkillIndex.value = (focusedSkillIndex.value + delta + total) % total
+}
+
 function onComposerKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.isComposing) {
+  if (event.isComposing) {
+    return
+  }
+  syncCursorFromElement(event.target)
+  const token = skillToken.value
+  if (token !== null) {
+    if (skillPickerOpen.value && event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveSkillFocus(1)
+      return
+    }
+    if (skillPickerOpen.value && event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveSkillFocus(-1)
+      return
+    }
+    if (skillPickerOpen.value && event.key === 'Escape') {
+      event.preventDefault()
+      skillPickerDismissed.value = true
+      return
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      if (skillPickerOpen.value) {
+        const skill = focusedSkill.value
+        if (skill) {
+          acceptSkill(skill)
+        }
+      }
+      return
+    }
+    if (
+      skillPickerOpen.value
+      && event.key === 'Enter'
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.shiftKey
+    ) {
+      const exact = skills.value.some((skill) => skill.name === token.query)
+      if (!exact) {
+        const skill = focusedSkill.value
+        if (skill) {
+          event.preventDefault()
+          acceptSkill(skill)
+          return
+        }
+      }
+    }
+  }
+  if (event.key !== 'Enter') {
     return
   }
   if (event.ctrlKey || event.metaKey) {
@@ -625,47 +789,45 @@ function onComposerKeydown(event: KeyboardEvent) {
           {{ turn.question }}
         </p>
         <template
-          v-for="(reasoning, reasoningIndex) in turn.reasoningBlocks"
-          :key="reasoningIndex"
-        >
-          <details
-            v-if="reasoning !== ''"
-            class="rounded-md border border-border px-3 py-2"
-            data-chat-reasoning
-          >
-            <summary class="cursor-pointer text-sm">
-              Reasoning
-            </summary>
-            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ reasoning }}</pre>
-          </details>
-        </template>
-        <div
           v-for="(trace, traceIndex) in turn.traces"
           :key="traceIndex"
-          class="space-y-2"
-          data-chat-shell-trace
         >
-          <p class="whitespace-pre-wrap font-mono text-sm">
-            {{ trace.command }}
-          </p>
-          <p
-            v-if="!trace.approved"
-            class="text-sm text-muted-foreground"
+          <div
+            v-if="isSkillTrace(trace)"
+            class="space-y-2"
+            data-chat-skill-trace
           >
-            Rejected
-          </p>
-          <details
+            <p class="whitespace-pre-wrap font-mono text-sm">
+              {{ trace.skill }}
+            </p>
+          </div>
+          <div
             v-else
-            class="rounded-md border border-border px-3 py-2"
-            data-chat-shell-output
-            :aria-busy="trace.running ? 'true' : undefined"
+            class="space-y-2"
+            data-chat-shell-trace
           >
-            <summary class="cursor-pointer text-sm">
-              {{ trace.running ? 'Running' : 'Command output' }}
-            </summary>
-            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
-          </details>
-        </div>
+            <p class="whitespace-pre-wrap font-mono text-sm">
+              {{ trace.command }}
+            </p>
+            <p
+              v-if="!trace.approved"
+              class="text-sm text-muted-foreground"
+            >
+              Rejected
+            </p>
+            <details
+              v-else
+              class="rounded-md border border-border px-3 py-2"
+              data-chat-shell-output
+              :aria-busy="trace.running ? 'true' : undefined"
+            >
+              <summary class="cursor-pointer text-sm">
+                {{ trace.running ? 'Running' : 'Command output' }}
+              </summary>
+              <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
+            </details>
+          </div>
+        </template>
         <div
           v-if="turn.pendingCommand"
           class="space-y-2 rounded-md border border-border px-3 py-2"
@@ -758,14 +920,50 @@ function onComposerKeydown(event: KeyboardEvent) {
       </ul>
       <label class="sr-only" for="question">Question</label>
       <div class="flex items-end gap-2">
-        <Textarea
-          id="question"
-          v-model="question"
-          class="min-h-16 flex-1 resize-none"
-          placeholder="Ask a question"
-          autocomplete="off"
-          @keydown="onComposerKeydown"
-        />
+        <div class="relative flex-1">
+          <ul
+            v-if="skillPickerOpen"
+            id="skill-picker"
+            class="absolute bottom-full left-0 mb-2 max-h-64 w-full overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md"
+            role="listbox"
+            aria-label="Skills"
+            data-skill-picker
+          >
+            <li
+              v-for="(skill, index) in matchingSkills"
+              :key="skill.name"
+              role="option"
+              :aria-selected="index === focusedSkillIndex"
+              :data-skill-option="skill.name"
+              class="cursor-pointer rounded-sm px-2 py-1.5"
+              :class="index === focusedSkillIndex ? 'bg-muted' : ''"
+              @mousedown.prevent
+              @click="acceptSkill(skill)"
+            >
+              <p class="truncate text-sm font-medium">{{ skill.name }}</p>
+              <p
+                class="truncate text-xs text-muted-foreground"
+                :title="skill.description"
+              >{{ skill.description }}</p>
+            </li>
+          </ul>
+          <Textarea
+            id="question"
+            ref="questionInput"
+            v-model="question"
+            class="min-h-16 w-full resize-none"
+            placeholder="Ask a question"
+            autocomplete="off"
+            :aria-controls="skillPickerOpen ? 'skill-picker' : undefined"
+            :aria-expanded="skillPickerOpen ? 'true' : 'false'"
+            aria-autocomplete="list"
+            @input="syncCursorPosition"
+            @click="syncCursorPosition"
+            @keyup="syncCursorPosition"
+            @select="syncCursorPosition"
+            @keydown="onComposerKeydown"
+          />
+        </div>
         <Button
           v-if="streaming"
           type="button"

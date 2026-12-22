@@ -9,15 +9,17 @@ import (
 )
 
 const (
-	eventAnswerChunk    = "chat:answer-chunk"
-	eventReasoningChunk = "chat:reasoning-chunk"
-	eventAnswerDone     = "chat:answer-done"
-	eventProviderError  = "chat:provider-error"
-	eventShellRequest   = "chat:shell-request"
-	eventShellChunk     = "chat:shell-chunk"
-	eventShellResult    = "chat:shell-result"
+	eventAnswerChunk   = "chat:answer-chunk"
+	eventAnswerDone    = "chat:answer-done"
+	eventProviderError = "chat:provider-error"
+	eventShellRequest  = "chat:shell-request"
+	eventShellChunk    = "chat:shell-chunk"
+	eventShellResult   = "chat:shell-result"
 
 	shellToolName  = "shell"
+	skillToolName  = "skill"
+	traceKindShell = "shell"
+	traceKindSkill = "skill"
 	shellRejected  = "The command was rejected."
 	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
@@ -30,41 +32,30 @@ var (
 
 // chatMessage is one provider message built from this window's transcript.
 type chatMessage struct {
-	Role             string
-	Content          string
-	ReasoningContent string
-	ToolCallID       string
-	ToolCalls        []toolCall
+	Role       string
+	Content    string
+	ToolCallID string
+	ToolCalls  []toolCall
 }
 
 type toolCall struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
-type toolRequest struct {
-	ID      string
-	Name    string
-	Command string
-}
+// toolRequest is the model stream's decoded Tool request; it shares the Tool call field set.
+type toolRequest = toolCall
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
 type modelTurn struct {
-	ReasoningContent string
-	Tool             *toolRequest
+	Tool *toolRequest
 }
 
 // answerChunkEvent is one streamed answer fragment for a Session.
 type answerChunkEvent struct {
 	SessionID string `json:"sessionId"`
-	Chunk     string `json:"chunk"`
-}
-
-// reasoningChunkEvent is one streamed reasoning fragment for a Session and Turn step.
-type reasoningChunkEvent struct {
-	SessionID string `json:"sessionId"`
-	Step      int    `json:"step"`
 	Chunk     string `json:"chunk"`
 }
 
@@ -109,24 +100,25 @@ const (
 
 // modelStream is the provider boundary the chat handler reads answer text from.
 type modelStream interface {
-	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error)
+	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error)
 }
 
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
-	Question  string
-	Answer    string
-	Reasoning string
-	Traces    []shellTrace
+	Question string
+	Skills   []string
+	Answer   string
+	Traces   []toolTrace
 }
 
-// shellTrace is one approved or rejected command kept with a finished turn.
-type shellTrace struct {
-	ID               string
-	Command          string
-	Approved         bool
-	Output           string
-	ReasoningContent string `json:"reasoning_content,omitempty"`
+// toolTrace is one shell or skill Tool request kept with a finished turn.
+type toolTrace struct {
+	Kind     string `json:"kind,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
+	Output   string `json:"output,omitempty"`
+	Skill    string `json:"skill,omitempty"`
 }
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
@@ -141,6 +133,8 @@ type ChatService struct {
 	sessions       map[string]*sessionEntry
 	nextTurn       int
 	commandTimeout time.Duration
+	skillRoots     func(workspace string) []string
+	skillsMaxDepth int
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -215,9 +209,16 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
-	messages := transcriptMessages(entry.Transcript)
-	messages = append(messages, chatMessage{Role: "user", Content: question})
-	entry.Transcript = append(entry.Transcript, chatTurn{Question: question})
+	workspace := s.workspace
+	if workspace == "" {
+		workspace = defaultWorkspace()
+	}
+	scan := discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked())
+	skillsByName := scan.byName()
+	record := chatTurn{Question: question, Skills: skillCommandNames(question, skillsByName)}
+	messages := transcriptMessages(entry.Transcript, skillsByName)
+	messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(question, skillsByName)})
+	entry.Transcript = append(entry.Transcript, record)
 	index := len(entry.Transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.activeTurn = turn
@@ -229,12 +230,13 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
+	if system := s.systemPrompt(workspace, scan.Skills); system != "" {
+		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
+	}
 
 	var answer strings.Builder
-	var answerReasoning string
-	var traces []shellTrace
+	var traces []toolTrace
 	var err error
-	step := 0
 	for {
 		var outcome modelTurn
 		outcome, err = s.stream.Stream(ctx, messages, func(chunk string) error {
@@ -246,9 +248,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			}
 			s.mu.Unlock()
 			s.emit(eventAnswerChunk, answerChunkEvent{SessionID: sessionID, Chunk: chunk})
-			return nil
-		}, func(chunk string) error {
-			s.emit(eventReasoningChunk, reasoningChunkEvent{SessionID: sessionID, Step: step, Chunk: chunk})
 			return nil
 		})
 		if err != nil {
@@ -262,8 +261,27 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			break
 		}
 		if outcome.Tool == nil {
-			answerReasoning = outcome.ReasoningContent
 			break
+		}
+		if outcome.Tool.Name == skillToolName {
+			callID := outcome.Tool.ID
+			if callID == "" {
+				callID = "call_skill"
+			}
+			traces = append(traces, toolTrace{
+				Kind:  traceKindSkill,
+				ID:    callID,
+				Skill: outcome.Tool.Skill,
+			})
+			messages = append(messages,
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					ID:    callID,
+					Name:  skillToolName,
+					Skill: outcome.Tool.Skill,
+				}}},
+				chatMessage{Role: "tool", Content: skillToolResult(outcome.Tool.Skill, skillsByName), ToolCallID: callID},
+			)
+			continue
 		}
 		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {
@@ -273,17 +291,15 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if !continued {
 			break
 		}
-		trace.ReasoningContent = outcome.ReasoningContent
 		traces = append(traces, trace)
 		messages = append(messages,
-			chatMessage{Role: "assistant", ReasoningContent: outcome.ReasoningContent, ToolCalls: []toolCall{{
+			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
 				ID:      trace.ID,
 				Name:    shellToolName,
 				Command: trace.Command,
 			}}},
 			chatMessage{Role: "tool", Content: trace.Output, ToolCallID: trace.ID},
 		)
-		step++
 	}
 
 	s.mu.Lock()
@@ -304,7 +320,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 				}
 			} else {
 				live.Transcript[index].Answer = answer.String()
-				live.Transcript[index].Reasoning = answerReasoning
 				live.Transcript[index].Traces = traces
 				if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
 					err = persistErr
@@ -315,7 +330,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		} else if index < len(live.Transcript) {
 			// Drop partial text so unfinished Turns are not treated as finished.
 			live.Transcript[index].Answer = ""
-			live.Transcript[index].Reasoning = ""
 			live.Transcript[index].Traces = nil
 		}
 	}
@@ -418,7 +432,7 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (shellTrace, bool, error) {
+func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (toolTrace, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	entry := s.sessions[sessionID]
@@ -439,7 +453,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			entry.pendingCommand = ""
 		}
 		s.mu.Unlock()
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	s.mu.Lock()
@@ -452,7 +466,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	}
 	s.mu.Unlock()
 	if wasCanceled {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	approved := decision == decisionApprove
@@ -460,7 +474,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if approved {
 		workspace := s.shellWorkspace()
 		if workspaceMissing(workspace) {
-			return shellTrace{}, false, errMissingWorkspace
+			return toolTrace{}, false, errMissingWorkspace
 		}
 		var err error
 		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
@@ -471,7 +485,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			})
 		})
 		if err != nil {
-			return shellTrace{}, false, err
+			return toolTrace{}, false, err
 		}
 	}
 	s.mu.Lock()
@@ -479,7 +493,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	wasCanceled = entry != nil && entry.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled || ctx.Err() != nil {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		SessionID: sessionID,
@@ -491,7 +505,8 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if callID == "" {
 		callID = "call_shell"
 	}
-	return shellTrace{
+	return toolTrace{
+		Kind:     traceKindShell,
 		ID:       callID,
 		Command:  tool.Command,
 		Approved: approved,
@@ -517,20 +532,34 @@ func (s *ChatService) liveTranscript() []chatTurn {
 	return append([]chatTurn(nil), entry.Transcript...)
 }
 
-func transcriptMessages(turns []chatTurn) []chatMessage {
+func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage {
 	messages := make([]chatMessage, 0, len(turns)*2)
 	for _, turn := range turns {
 		if turn.Answer == "" {
 			continue
 		}
-		messages = append(messages, chatMessage{Role: "user", Content: turn.Question})
+		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
+			if trace.Kind == traceKindSkill {
+				if callID == "" {
+					callID = "call_skill"
+				}
+				messages = append(messages,
+					chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+						ID:    callID,
+						Name:  skillToolName,
+						Skill: trace.Skill,
+					}}},
+					chatMessage{Role: "tool", Content: skillReplayResult(trace.Skill, skills), ToolCallID: callID},
+				)
+				continue
+			}
 			if callID == "" {
 				callID = "call_shell"
 			}
 			messages = append(messages,
-				chatMessage{Role: "assistant", ReasoningContent: trace.ReasoningContent, ToolCalls: []toolCall{{
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
 					ID:      callID,
 					Name:    shellToolName,
 					Command: trace.Command,
@@ -538,7 +567,7 @@ func transcriptMessages(turns []chatTurn) []chatMessage {
 				chatMessage{Role: "tool", Content: trace.Output, ToolCallID: callID},
 			)
 		}
-		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer, ReasoningContent: turn.Reasoning})
+		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer})
 	}
 	return messages
 }

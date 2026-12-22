@@ -21,7 +21,6 @@ function cloneSession(entry: StoredSession): StoredSession {
     turns: entry.turns.map((turn) => ({
       question: turn.question,
       answer: turn.answer,
-      ...(turn.reasoning === undefined ? {} : { reasoning: turn.reasoning }),
       traces: turn.traces.map((trace) => ({ ...trace })),
     })),
   }

@@ -9,6 +9,7 @@ func runApp(cfg appConfig) error {
 		application.Get().Event.Emit(name, data)
 	})
 	chat.commandTimeout = cfg.CommandTimeout
+	chat.skillsMaxDepth = cfg.SkillsMaxDepth
 	sessionRoot, err := defaultSessionsRoot()
 	if err != nil {
 		return err

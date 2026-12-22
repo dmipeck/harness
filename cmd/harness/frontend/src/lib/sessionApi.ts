@@ -9,7 +9,13 @@ import {
 
 export type SessionCall = (methodName: string, ...args: unknown[]) => Promise<unknown>
 
+export type SkillInfo = {
+  name: string
+  description: string
+}
+
 export type SessionApi = {
+  listSkills: () => Promise<SkillInfo[]>
   listSessions: () => Promise<SessionInfo[]>
   createSession: () => Promise<SessionInfo>
   currentSession: () => Promise<{ info: SessionInfo; turns: SessionTurnView[] }>
@@ -20,8 +26,34 @@ export type SessionApi = {
   setWorkspace: (workspace: string) => Promise<{ info: SessionInfo; turns: SessionTurnView[] }>
 }
 
+function normalizeSkillList(value: unknown): SkillInfo[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const skills: SkillInfo[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+    const record = item as Record<string, unknown>
+    const name = typeof record.name === 'string'
+      ? record.name
+      : typeof record.Name === 'string' ? record.Name : ''
+    const description = typeof record.description === 'string'
+      ? record.description
+      : typeof record.Description === 'string' ? record.Description : ''
+    if (name !== '') {
+      skills.push({ name, description })
+    }
+  }
+  return skills
+}
+
 export function createSessionApi(call: SessionCall): SessionApi {
   return {
+    async listSkills() {
+      return normalizeSkillList(await call('main.ChatService.ListSkills'))
+    },
     async listSessions() {
       return normalizeSessionList(await call('main.ChatService.ListSessions'))
     },

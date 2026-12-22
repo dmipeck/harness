@@ -5,24 +5,29 @@ export type SessionInfo = {
   pendingCommand?: string
 }
 
-export type SessionTraceView = {
+export type ShellTraceView = {
+  kind?: 'shell'
   command: string
   approved: boolean
   output: string
-  reasoningContent?: string
 }
+
+export type SkillTraceView = {
+  kind: 'skill'
+  skill: string
+}
+
+export type SessionTraceView = ShellTraceView | SkillTraceView
 
 export type SessionTurnView = {
   question: string
   answer: string
-  reasoning?: string
   traces: SessionTraceView[]
 }
 
 export type ChatTurn = {
   question: string
   answer: string
-  reasoningBlocks: string[]
   pendingCommand: string
   traces: SessionTraceView[]
 }
@@ -87,26 +92,27 @@ export function normalizeSessionTurnView(value: unknown): SessionTurnView | null
       if (!trace) {
         continue
       }
+      const kind = stringField(trace, 'kind', 'Kind')
+      if (kind === 'skill') {
+        const skill = stringField(trace, 'skill', 'Skill')
+        if (skill === '') {
+          continue
+        }
+        traces.push({ kind: 'skill', skill })
+        continue
+      }
       const command = stringField(trace, 'command', 'Command')
       if (command === '') {
         continue
       }
-      const reasoningContent = stringField(trace, 'reasoningContent', 'ReasoningContent')
       traces.push({
         command,
         approved: boolField(trace, 'approved', 'Approved'),
         output: stringField(trace, 'output', 'Output'),
-        ...(reasoningContent === '' ? {} : { reasoningContent }),
       })
     }
   }
-  const reasoning = stringField(record, 'reasoning', 'Reasoning')
-  return {
-    question,
-    answer,
-    ...(reasoning === '' ? {} : { reasoning }),
-    traces,
-  }
+  return { question, answer, traces }
 }
 
 export function normalizeSessionList(value: unknown): SessionInfo[] {
@@ -168,10 +174,6 @@ export function turnsFromSessionViews(views: SessionTurnView[]): ChatTurn[] {
   return views.map((view) => ({
     question: view.question,
     answer: view.answer,
-    reasoningBlocks: [
-      ...view.traces.map((trace) => trace.reasoningContent ?? ''),
-      view.reasoning ?? '',
-    ].filter((reasoning) => reasoning !== ''),
     pendingCommand: '',
     traces: view.traces.map((trace) => ({ ...trace })),
   }))
