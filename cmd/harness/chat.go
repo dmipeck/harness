@@ -45,12 +45,8 @@ type toolCall struct {
 	Skill   string
 }
 
-type toolRequest struct {
-	ID      string
-	Name    string
-	Command string
-	Skill   string
-}
+// toolRequest is the model stream's decoded Tool request; it shares the Tool call field set.
+type toolRequest = toolCall
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
 type modelTurn struct {
