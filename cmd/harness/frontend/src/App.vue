@@ -47,21 +47,28 @@ type SkillToken = {
   query: string
 }
 
+function isSkillNameChar(char: string): boolean {
+  return /^[a-z0-9-]$/.test(char)
+}
+
 function skillTokenAt(text: string, cursor: number): SkillToken | null {
   const pos = Math.max(0, Math.min(cursor, text.length))
   let start = pos
   while (start > 0 && !/\s/.test(text[start - 1] ?? '')) {
     start--
   }
-  let end = pos
-  while (end < text.length && !/\s/.test(text[end] ?? '')) {
-    end++
-  }
-  const token = text.slice(start, end)
-  if (!token.startsWith('/')) {
+  if (text[start] !== '/') {
     return null
   }
-  return { start, end, query: token.slice(1) }
+  let end = start + 1
+  while (end < text.length && isSkillNameChar(text[end] ?? '')) {
+    end++
+  }
+  const next = text[start + 1] ?? ''
+  if (next !== '' && !/\s/.test(next) && !isSkillNameChar(next)) {
+    return null
+  }
+  return { start, end, query: text.slice(start + 1, end) }
 }
 
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
@@ -640,10 +647,12 @@ function acceptSkill(skill: SkillInfo) {
   if (!token) {
     return
   }
-  const insertion = `/${skill.name} `
   const value = question.value
   const before = value.slice(0, token.start)
   let after = value.slice(token.end)
+  const insertion = after === '' || /^\s/.test(after)
+    ? `/${skill.name} `
+    : `/${skill.name}`
   if (after.startsWith(' ')) {
     after = after.slice(1)
   }

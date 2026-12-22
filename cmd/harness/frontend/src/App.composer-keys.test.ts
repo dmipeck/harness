@@ -201,6 +201,44 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
       .toEqual(['review'])
   }, 15_000)
 
+  it('filters punctuation-terminated tokens by the Skill name boundary', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    await question.setValue('/code-review,')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(true)
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['code-review'])
+
+    await question.setValue('/re.')
+    await flushPromises()
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['review'])
+
+    for (const value of ['//re', '/.', '/(']) {
+      await question.setValue(value)
+      await flushPromises()
+      expect(app.find('[data-skill-picker]').exists(), value).toBe(false)
+    }
+  }, 15_000)
+
+  it('completes a punctuation-terminated Skill token without disturbing punctuation', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    await question.setValue('please /re, now')
+    await flushPromises()
+    const el = question.element as HTMLTextAreaElement
+    el.selectionStart = el.selectionEnd = 'please /re'.length
+    await question.trigger('keydown', { key: 'Tab' })
+    await flushPromises()
+
+    expect(el.value).toBe('please /review, now')
+    expect(el.selectionStart).toBe('please /review'.length)
+    expect(askCalls).toEqual([])
+  }, 15_000)
+
   it('rescans Skills when the picker opens', async () => {
     let current = skillList
     setCall('main.ChatService.ListSkills', async () => current)
