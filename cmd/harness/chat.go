@@ -17,6 +17,7 @@ const (
 	eventShellResult   = "chat:shell-result"
 
 	shellToolName  = "shell"
+	skillToolName  = "skill"
 	shellRejected  = "The command was rejected."
 	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
@@ -39,12 +40,14 @@ type toolCall struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
 type toolRequest struct {
 	ID      string
 	Name    string
 	Command string
+	Skill   string
 }
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
@@ -207,14 +210,12 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
 	promptWorkspace := s.workspace
-	skillsByName := map[string]skill{}
-	if len(parseSkillCommands(question)) > 0 || transcriptNeedsSkills(entry.Transcript) {
-		workspace := s.workspace
-		if workspace == "" {
-			workspace = defaultWorkspace()
-		}
-		skillsByName = discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked()).byName()
+	workspace := s.workspace
+	if workspace == "" {
+		workspace = defaultWorkspace()
 	}
+	scan := discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked())
+	skillsByName := scan.byName()
 	record := chatTurn{Question: question, Skills: skillCommandNames(question, skillsByName)}
 	messages := transcriptMessages(entry.Transcript, skillsByName)
 	messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(question, skillsByName)})
@@ -230,7 +231,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
-	if system := s.systemPrompt(promptWorkspace); system != "" {
+	if system := s.systemPrompt(promptWorkspace, scan.Skills); system != "" {
 		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
 	}
 
@@ -262,6 +263,21 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		}
 		if outcome.Tool == nil {
 			break
+		}
+		if outcome.Tool.Name == skillToolName {
+			callID := outcome.Tool.ID
+			if callID == "" {
+				callID = "call_skill"
+			}
+			messages = append(messages,
+				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					ID:    callID,
+					Name:  skillToolName,
+					Skill: outcome.Tool.Skill,
+				}}},
+				chatMessage{Role: "tool", Content: skillToolResult(outcome.Tool.Skill, skillsByName), ToolCallID: callID},
+			)
+			continue
 		}
 		trace, continued, toolErr := s.awaitShell(ctx, sessionID, turn, outcome.Tool)
 		if toolErr != nil {

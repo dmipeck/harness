@@ -36,23 +36,42 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		"model":    s.model,
 		"stream":   true,
 		"messages": payloadMessages,
-		"tools": []map[string]any{{
-			"type": "function",
-			"function": map[string]any{
-				"name":        shellToolName,
-				"description": "Run one shell command on the host after the user approves it.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"command": map[string]any{
-							"type":        "string",
-							"description": "The shell command string to run.",
+		"tools": []map[string]any{
+			{
+				"type": "function",
+				"function": map[string]any{
+					"name":        shellToolName,
+					"description": "Run one shell command on the host after the user approves it.",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"command": map[string]any{
+								"type":        "string",
+								"description": "The shell command string to run.",
+							},
 						},
+						"required": []string{"command"},
 					},
-					"required": []string{"command"},
 				},
 			},
-		}},
+			{
+				"type": "function",
+				"function": map[string]any{
+					"name":        skillToolName,
+					"description": "Load one Skill's instructions by name.",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name": map[string]any{
+								"type":        "string",
+								"description": "The Skill name to load.",
+							},
+						},
+						"required": []string{"name"},
+					},
+				},
+			},
+		},
 	})
 	if err != nil {
 		return modelTurn{}, err
@@ -150,14 +169,25 @@ type assembledToolCall struct {
 
 func finishOpenAITurn(assembled map[int]*assembledToolCall) (modelTurn, error) {
 	call := assembled[0]
-	if call == nil || call.name != shellToolName {
+	if call == nil {
 		return modelTurn{}, nil
 	}
-	command, err := shellCommandFromArguments(call.arguments.String())
-	if err != nil {
-		return modelTurn{}, err
+	switch call.name {
+	case shellToolName:
+		command, err := shellCommandFromArguments(call.arguments.String())
+		if err != nil {
+			return modelTurn{}, err
+		}
+		return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
+	case skillToolName:
+		name, err := skillNameFromArguments(call.arguments.String())
+		if err != nil {
+			return modelTurn{}, err
+		}
+		return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Skill: name}}, nil
+	default:
+		return modelTurn{}, nil
 	}
-	return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
 }
 
 func shellCommandFromArguments(arguments string) (string, error) {
@@ -168,6 +198,16 @@ func shellCommandFromArguments(arguments string) (string, error) {
 		return "", fmt.Errorf("decode shell arguments: %w", err)
 	}
 	return parsed.Command, nil
+}
+
+func skillNameFromArguments(arguments string) (string, error) {
+	var parsed struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &parsed); err != nil {
+		return "", fmt.Errorf("decode skill arguments: %w", err)
+	}
+	return parsed.Name, nil
 }
 
 func openAIPayloadMessage(message chatMessage) map[string]any {
@@ -183,7 +223,11 @@ func openAIPayloadMessage(message chatMessage) map[string]any {
 	}
 	calls := make([]map[string]any, 0, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
-		arguments, _ := json.Marshal(map[string]string{"command": call.Command})
+		args := map[string]string{"command": call.Command}
+		if call.Name == skillToolName {
+			args = map[string]string{"name": call.Skill}
+		}
+		arguments, _ := json.Marshal(args)
 		calls = append(calls, map[string]any{
 			"id":   call.ID,
 			"type": "function",

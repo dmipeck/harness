@@ -495,15 +495,12 @@ func TestAskLaterTurnReadsEditedSkillFromDisk(t *testing.T) {
 	if len(stream.requests) != 2 {
 		t.Fatalf("requests = %d, want 2", len(stream.requests))
 	}
-	firstUser := stream.requests[1][0]
-	if firstUser.Role != "user" {
-		t.Fatalf("replayed first message = %#v, want user", firstUser)
+	firstUser := firstUserContent(stream.requests[1])
+	if !strings.Contains(firstUser, "New body.") || strings.Contains(firstUser, "Old body.") {
+		t.Fatalf("replayed first user message = %q, want edited Skill body only", firstUser)
 	}
-	if !strings.Contains(firstUser.Content, "New body.") || strings.Contains(firstUser.Content, "Old body.") {
-		t.Fatalf("replayed first user message = %q, want edited Skill body only", firstUser.Content)
-	}
-	if !strings.Contains(firstUser.Content, `<skill name="review" location="`+skillDir+`">`) {
-		t.Fatalf("replayed first user message = %q, want Skill block with location", firstUser.Content)
+	if !strings.Contains(firstUser, `<skill name="review" location="`+skillDir+`">`) {
+		t.Fatalf("replayed first user message = %q, want Skill block with location", firstUser)
 	}
 	if lastUserContent(stream.requests[1]) != "follow up" {
 		t.Fatalf("second user content = %q", lastUserContent(stream.requests[1]))
@@ -518,7 +515,7 @@ func TestAskLaterTurnReadsEditedSkillFromDisk(t *testing.T) {
 	if len(stream.requests) != 3 {
 		t.Fatalf("requests = %d, want 3", len(stream.requests))
 	}
-	if got := stream.requests[2][0].Content; got != "/review first" {
+	if got := firstUserContent(stream.requests[2]); got != "/review first" {
 		t.Fatalf("deleted Skill replay content = %q, want literal /review first", got)
 	}
 }
@@ -548,7 +545,7 @@ func TestReplayExpandsSkillAddedAfterUnknownTokenTurn(t *testing.T) {
 		t.Fatalf("requests = %d, want 2", len(stream.requests))
 	}
 	block := skillBlock("fresh", skillDir, "# Fresh\nNew instructions.")
-	if got := stream.requests[1][0].Content; got != block+" hello" {
+	if got := firstUserContent(stream.requests[1]); got != block+" hello" {
 		t.Fatalf("replayed first user message = %q, want %q", got, block+" hello")
 	}
 }
@@ -602,7 +599,7 @@ func TestSessionPersistsRawQuestionAndSkillNamesThenReplaysLive(t *testing.T) {
 	if len(reopenedStream.requests) != 1 {
 		t.Fatalf("requests = %d, want 1", len(reopenedStream.requests))
 	}
-	resumedFirst := reopenedStream.requests[0][0].Content
+	resumedFirst := firstUserContent(reopenedStream.requests[0])
 	if !strings.Contains(resumedFirst, "Edited body.") {
 		t.Fatalf("resumed first user message = %q, want re-expanded edited Skill body", resumedFirst)
 	}
