@@ -1002,7 +1002,7 @@ function onComposerKeydown(event: KeyboardEvent) {
               role="option"
               :aria-selected="index === focusedSkillIndex"
               :data-skill-option="skill.name"
-              class="cursor-pointer rounded-sm px-2 py-1.5"
+              class="cursor-pointer scroll-my-1 rounded-sm px-2 py-1.5"
               :class="index === focusedSkillIndex ? 'bg-muted' : ''"
               @mousedown.prevent
               @click="acceptSkill(skill)"
