@@ -149,7 +149,7 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect((question.element as HTMLTextAreaElement).value).toBe('keep')
   }, 15_000)
 
-  it('shows matching Skills while a Skill command is typed, prefix matches first', async () => {
+  it('lists prefix matches alphabetically with name and description', async () => {
     const app = await mountApp()
     const question = app.find('#question')
 
@@ -158,11 +158,84 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
       .toEqual(['code-review', 'golang-api', 'grill-with-docs', 'review'])
     expect(app.find('[data-skill-picker]').text()).toContain('Sharpen a plan')
+    expect(app.find('[data-skill-option="code-review"]').text()).toContain('Review changes')
 
     await question.setValue('/re')
     await flushPromises()
     expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
-      .toEqual(['review', 'code-review'])
+      .toEqual(['review'])
+
+    await question.setValue('/zzz')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(false)
+
+    await question.setValue('/code')
+    await flushPromises()
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['code-review'])
+  }, 15_000)
+
+  it('opens the picker only for a slash token at start of question or after whitespace', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    for (const value of ['src/re', './re', '(/re', '"/re', 'foo/re', 'http://re']) {
+      await question.setValue(value)
+      await flushPromises()
+      expect(app.find('[data-skill-picker]').exists(), value).toBe(false)
+    }
+
+    await question.setValue('/re')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(true)
+
+    await question.setValue('ask /re')
+    await flushPromises()
+    expect(app.find('[data-skill-picker]').exists()).toBe(true)
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['review'])
+
+    await question.setValue('first line\n/re')
+    await flushPromises()
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['review'])
+  }, 15_000)
+
+  it('rescans Skills when the picker opens', async () => {
+    let current = skillList
+    setCall('main.ChatService.ListSkills', async () => current)
+    const app = await mountApp()
+    const question = app.find('#question')
+
+    current = [{ name: 'fresh-skill', description: 'Added after mount' }]
+    await question.setValue('/')
+    await flushPromises()
+
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['fresh-skill'])
+  }, 15_000)
+
+  it('rescans Skills when the Workspace changes', async () => {
+    let workspace = '/tmp/workspace-a'
+    let available = [{ name: 'alpha', description: 'Workspace A Skill' }]
+    setCall('main.ChatService.CurrentWorkspace', async () => workspace)
+    setCall('main.ChatService.ListSkills', async () => available)
+    setCall('main.ChatService.SetWorkspace', async (path: unknown) => {
+      workspace = String(path)
+      available = [{ name: 'beta', description: 'Workspace B Skill' }]
+      return { info: sessionInfo, turns: [] }
+    })
+    const app = await mountApp()
+
+    await app.find('[data-workspace-path]').setValue('/tmp/workspace-b')
+    await app.find('[data-workspace-picker]').trigger('submit')
+    await flushPromises()
+
+    const question = app.find('#question')
+    await question.setValue('/')
+    await flushPromises()
+    expect(app.findAll('[data-skill-option]').map((option) => option.attributes('data-skill-option')))
+      .toEqual(['beta'])
   }, 15_000)
 
   it('Tab-completes the focused Skill without submitting', async () => {
@@ -199,10 +272,10 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
 
     await question.setValue('/re')
     await flushPromises()
-    await app.find('[data-skill-option="code-review"]').trigger('click')
+    await app.find('[data-skill-option="review"]').trigger('click')
     await flushPromises()
 
-    expect((question.element as HTMLTextAreaElement).value).toBe('/code-review ')
+    expect((question.element as HTMLTextAreaElement).value).toBe('/review ')
     expect(app.find('[data-skill-picker]').exists()).toBe(false)
   }, 15_000)
 
