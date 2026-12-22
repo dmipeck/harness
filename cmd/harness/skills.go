@@ -314,13 +314,16 @@ func (s *ChatService) ListSkills() []SkillInfo {
 	return infos
 }
 
-func skillToolResult(name string, skills map[string]skill) string {
+// skillResult rebuilds a Skill's current inline block from disk for a live Tool
+// result or a replayed trace. A disappeared or invalid file becomes an
+// unavailable result so persisted Tool calls stay paired.
+func skillResult(name string, skills map[string]skill, live bool) string {
 	sk, ok := skills[name]
 	if !ok {
-		return fmt.Sprintf("Error: unknown Skill %q.", name)
-	}
-	if !sk.modelInvocable() {
-		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
+		if live {
+			return fmt.Sprintf("Error: unknown Skill %q.", name)
+		}
+		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
 	}
 	fresh, _, ok := loadSkillFile(filepath.Join(sk.Dir, skillFileName))
 	if !ok {
@@ -332,21 +335,12 @@ func skillToolResult(name string, skills map[string]skill) string {
 	return fresh.inlineBlock()
 }
 
-// skillReplayResult rebuilds a persisted skill trace's result from the current file.
-// A disappeared or invalid Skill becomes an unavailable result so the Tool call stays paired.
+func skillToolResult(name string, skills map[string]skill) string {
+	return skillResult(name, skills, true)
+}
+
 func skillReplayResult(name string, skills map[string]skill) string {
-	sk, ok := skills[name]
-	if !ok {
-		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
-	}
-	fresh, _, ok := loadSkillFile(filepath.Join(sk.Dir, skillFileName))
-	if !ok {
-		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
-	}
-	if !fresh.modelInvocable() {
-		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
-	}
-	return fresh.inlineBlock()
+	return skillResult(name, skills, false)
 }
 
 func (s *ChatService) skillRootsLocked(workspace string) []string {
