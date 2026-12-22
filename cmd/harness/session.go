@@ -27,6 +27,7 @@ type SessionInfo struct {
 // SessionTurnView is one finished Turn shown after switch or resume.
 type SessionTurnView struct {
 	Question string             `json:"question"`
+	Skills   []string           `json:"skills,omitempty"`
 	Answer   string             `json:"answer"`
 	Traces   []SessionTraceView `json:"traces"`
 }
@@ -45,6 +46,7 @@ type sessionRecord struct {
 	Title     string       `json:"title,omitempty"`
 	UpdatedAt time.Time    `json:"updated_at,omitempty"`
 	Question  string       `json:"question,omitempty"`
+	Skills    []string     `json:"skills,omitempty"`
 	Skill     string       `json:"skill,omitempty"`
 	Answer    string       `json:"answer,omitempty"`
 	Traces    []shellTrace `json:"traces,omitempty"`
@@ -365,6 +367,7 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 		}
 		out = append(out, SessionTurnView{
 			Question: turn.Question,
+			Skills:   append([]string(nil), turn.Skills...),
 			Answer:   turn.Answer,
 			Traces:   traces,
 		})
@@ -426,7 +429,7 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		V:        sessionRecordVersion,
 		Kind:     "turn",
 		Question: turn.Question,
-		Skill:    turn.Skill,
+		Skills:   turn.Skills,
 		Answer:   turn.Answer,
 		Traces:   turn.Traces,
 	})
@@ -526,9 +529,13 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 			if rec.Answer == "" {
 				continue
 			}
+			skills := rec.Skills
+			if len(skills) == 0 && rec.Skill != "" {
+				skills = []string{rec.Skill}
+			}
 			entry.Turns = append(entry.Turns, chatTurn{
 				Question: rec.Question,
-				Skill:    rec.Skill,
+				Skills:   skills,
 				Answer:   rec.Answer,
 				Traces:   rec.Traces,
 			})

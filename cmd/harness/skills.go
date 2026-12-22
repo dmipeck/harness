@@ -7,15 +7,15 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
 
 const (
-	skillFileName         = "SKILL.md"
-	skillScanMaxDepth     = 4
-	skillResourceMaxCount = 50
-	skillResourceMaxBytes = 4096
+	skillFileName     = "SKILL.md"
+	skillScanMaxDepth = 4
 )
 
 // SkillInfo is one discovered Skill shown in the Skill picker.
@@ -177,103 +177,94 @@ func validSkillName(name string) bool {
 	return true
 }
 
-// content renders the Skill body with its directory and a capped resource listing for the model.
-func (sk skill) content() string {
-	var b strings.Builder
-	b.WriteString(`<skill_content name="`)
-	b.WriteString(sk.Name)
-	b.WriteString("\">\n")
-	b.WriteString("<skill_dir>")
-	b.WriteString(sk.Dir)
-	b.WriteString("</skill_dir>\n")
-	if resources := listSkillResources(sk.Dir); len(resources) > 0 {
-		b.WriteString("<resources>\n")
-		for _, resource := range resources {
-			b.WriteString("- ")
-			b.WriteString(resource)
-			b.WriteString("\n")
+// skillCommand is one recognized /name token in a typed question.
+type skillCommand struct {
+	Name  string
+	Start int
+	End   int
+}
+
+// parseSkillCommands finds every /name Skill command anywhere in a question.
+// The preceding boundary is start-of-question or whitespace; the name ends at
+// end-of-question or any character outside [a-z0-9-]. Matching is case-sensitive.
+func parseSkillCommands(question string) []skillCommand {
+	var commands []skillCommand
+	for i := 0; i < len(question); i++ {
+		if question[i] != '/' {
+			continue
 		}
-		b.WriteString("</resources>\n")
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(question[:i])
+			if !unicode.IsSpace(prev) {
+				continue
+			}
+		}
+		j := i + 1
+		for j < len(question) && isSkillNameByte(question[j]) {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		commands = append(commands, skillCommand{Name: question[i+1 : j], Start: i, End: j})
+		i = j - 1
 	}
-	b.WriteString("\n")
-	b.WriteString(sk.Body)
-	b.WriteString("\n</skill_content>")
+	return commands
+}
+
+func isSkillNameByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+}
+
+// inlineBlock renders the Skill content the model sees when a Skill command expands in place.
+func (sk skill) inlineBlock() string {
+	return fmt.Sprintf("<skill name=%q location=%q>\n%s\n</skill>", sk.Name, sk.Dir, sk.Body)
+}
+
+// expandSkillCommands replaces every recognized Skill command with its live Skill block.
+// Unknown names stay literal, and all surrounding text is left untouched.
+func expandSkillCommands(question string, skills map[string]skill) string {
+	commands := parseSkillCommands(question)
+	if len(commands) == 0 {
+		return question
+	}
+	var b strings.Builder
+	last := 0
+	expanded := false
+	for _, cmd := range commands {
+		sk, ok := skills[cmd.Name]
+		if !ok {
+			continue
+		}
+		b.WriteString(question[last:cmd.Start])
+		b.WriteString(sk.inlineBlock())
+		last = cmd.End
+		expanded = true
+	}
+	if !expanded {
+		return question
+	}
+	b.WriteString(question[last:])
 	return b.String()
 }
 
-func listSkillResources(dir string) []string {
-	var resources []string
-	total := 0
-	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == dir || entry.IsDir() {
-			return nil
+// skillCommandNames returns the discovered Skill names used by a typed question, in first-use order.
+func skillCommandNames(question string, skills map[string]skill) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, cmd := range parseSkillCommands(question) {
+		if _, ok := skills[cmd.Name]; !ok || seen[cmd.Name] {
+			continue
 		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == skillFileName {
-			return nil
-		}
-		if len(resources) >= skillResourceMaxCount || total+len(rel)+3 > skillResourceMaxBytes {
-			return fs.SkipAll
-		}
-		total += len(rel) + 3
-		resources = append(resources, rel)
-		return nil
-	})
-	sort.Strings(resources)
-	return resources
+		seen[cmd.Name] = true
+		names = append(names, cmd.Name)
+	}
+	return names
 }
 
-// splitSkillCommand returns the leading /name token and the rest of the typed question.
-func splitSkillCommand(question string) (string, string) {
-	if !strings.HasPrefix(question, "/") {
-		return "", question
-	}
-	rest := question[1:]
-	end := strings.IndexAny(rest, " \t\r\n")
-	if end < 0 {
-		return rest, ""
-	}
-	return rest[:end], strings.TrimSpace(rest[end:])
-}
-
-func typedSkillCommand(question, name string) (string, bool) {
-	token, remainder := splitSkillCommand(question)
-	if token != name {
-		return "", false
-	}
-	return remainder, true
-}
-
-func (sk skill) userContent(remainder string) string {
-	content := sk.content()
-	if remainder == "" {
-		return content
-	}
-	return content + "\n\n" + remainder
-}
-
-func turnUserContent(turn chatTurn, skills map[string]skill) string {
-	if turn.Skill == "" {
-		return turn.Question
-	}
-	sk, ok := skills[turn.Skill]
-	if !ok {
-		return turn.Question
-	}
-	remainder, matched := typedSkillCommand(turn.Question, turn.Skill)
-	if !matched {
-		remainder = turn.Question
-	}
-	return sk.userContent(remainder)
-}
-
-func transcriptHasSkill(turns []chatTurn) bool {
+func transcriptNeedsSkills(turns []chatTurn) bool {
 	for _, turn := range turns {
-		if turn.Skill != "" {
+		if len(turn.Skills) > 0 || len(parseSkillCommands(turn.Question)) > 0 {
 			return true
 		}
 	}

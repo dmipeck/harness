@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -117,61 +118,178 @@ func TestListSkillsReturnsWorkspaceSkills(t *testing.T) {
 	}
 }
 
-func TestAskSkillCommandExpandsSkillForModel(t *testing.T) {
-	workspace := t.TempDir()
+func skillBlock(name, dir, body string) string {
+	return fmt.Sprintf("<skill name=\"%s\" location=\"%s\">\n%s\n</skill>", name, dir, body)
+}
+
+func TestAskExpandsInlineSkillCommandsAnywhere(t *testing.T) {
 	root := t.TempDir()
-	skillDir := filepath.Join(root, "review")
-	writeSkill(t, skillDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
-	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "run.sh"), []byte("#!/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
+	reviewDir := filepath.Join(root, "review")
+	grillDir := filepath.Join(root, "grill")
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+	writeSkill(t, grillDir, "---\nname: grill\ndescription: Grill the plan\n---\n# Grill\nAsk questions.")
+
+	review := skillBlock("review", reviewDir, "# Review\nCheck everything.")
+	grill := skillBlock("grill", grillDir, "# Grill\nAsk questions.")
+
+	cases := []struct {
+		name       string
+		question   string
+		want       string
+		wantSkills []string
+	}{
+		{
+			name:       "whole question",
+			question:   "/review",
+			want:       review,
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "inside sentence",
+			question:   "please /review this PR",
+			want:       "please " + review + " this PR",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "terminated by period",
+			question:   "/review.",
+			want:       review + ".",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "terminated by comma",
+			question:   "/review, ok",
+			want:       review + ", ok",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "terminated by close paren",
+			question:   "/review)",
+			want:       review + ")",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "after newline and before newline",
+			question:   "intro\n/review\noutro",
+			want:       "intro\n" + review + "\noutro",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "surrounded by tabs",
+			question:   "\t/review\t",
+			want:       "\t" + review + "\t",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "multiple skills in place",
+			question:   "Start /review, then /grill.",
+			want:       "Start " + review + ", then " + grill + ".",
+			wantSkills: []string{"review", "grill"},
+		},
+		{
+			name:       "unknown stays literal beside known",
+			question:   "use /nope and /review",
+			want:       "use /nope and " + review,
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "unknown only",
+			question:   "/nope",
+			want:       "/nope",
+			wantSkills: nil,
+		},
+		{
+			name:       "path segment",
+			question:   "src/review",
+			want:       "src/review",
+			wantSkills: nil,
+		},
+		{
+			name:       "dot slash path",
+			question:   "./review",
+			want:       "./review",
+			wantSkills: nil,
+		},
+		{
+			name:       "url",
+			question:   "http://review",
+			want:       "http://review",
+			wantSkills: nil,
+		},
+		{
+			name:       "inside parentheses",
+			question:   "(/review)",
+			want:       "(/review)",
+			wantSkills: nil,
+		},
+		{
+			name:       "inside double quotes",
+			question:   `"/review"`,
+			want:       `"/review"`,
+			wantSkills: nil,
+		},
+		{
+			name:       "after alphanumeric",
+			question:   "a/review",
+			want:       "a/review",
+			wantSkills: nil,
+		},
+		{
+			name:       "case sensitive",
+			question:   "/Review",
+			want:       "/Review",
+			wantSkills: nil,
+		},
+		{
+			name:       "double slash",
+			question:   "//review",
+			want:       "//review",
+			wantSkills: nil,
+		},
+		{
+			name:       "following char outside name set",
+			question:   "/review_extra",
+			want:       review + "_extra",
+			wantSkills: []string{"review"},
+		},
+		{
+			name:       "hyphen is part of the name",
+			question:   "/review-x",
+			want:       "/review-x",
+			wantSkills: nil,
+		},
 	}
 
-	stream := &fakeModelStream{chunks: []string{"ok"}}
-	svc := newChatService(stream, nil)
-	svc.skillRoots = func(string) []string { return []string{root} }
-	svc.useSessionStore(t.TempDir(), workspace)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := &fakeModelStream{chunks: []string{"ok"}}
+			svc := newChatService(stream, nil)
+			svc.skillRoots = func(string) []string { return []string{root} }
 
-	if err := svc.Ask("/review check this PR"); err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
-	if len(stream.requests) != 1 {
-		t.Fatalf("requests = %d, want 1", len(stream.requests))
-	}
-	content := lastUserContent(stream.requests[0])
-	for _, want := range []string{
-		`<skill_content name="review">`,
-		"<skill_dir>" + skillDir + "</skill_dir>",
-		"- scripts/run.sh",
-		"# Review\nCheck everything.",
-		"\n\ncheck this PR",
-	} {
-		if !strings.Contains(content, want) {
-			t.Fatalf("user content = %q, missing %q", content, want)
-		}
-	}
-	if strings.Contains(content, "description: Review changes") {
-		t.Fatalf("user content = %q, frontmatter was not stripped", content)
-	}
-	if strings.Contains(content, "/review check this PR") {
-		t.Fatalf("user content = %q, Skill command token leaked into the model question", content)
-	}
-
-	turns := svc.liveTranscript()
-	if len(turns) != 1 || turns[0].Question != "/review check this PR" || turns[0].Skill != "review" {
-		t.Fatalf("Transcript = %#v", turns)
-	}
-	_, views := svc.CurrentSession()
-	if len(views) != 1 || views[0].Question != "/review check this PR" {
-		t.Fatalf("Session turns = %#v, want the typed Skill command visible", views)
+			if err := svc.Ask(tc.question); err != nil {
+				t.Fatalf("Ask: %v", err)
+			}
+			if got := lastUserContent(stream.requests[0]); got != tc.want {
+				t.Fatalf("user content = %q, want %q", got, tc.want)
+			}
+			turns := svc.liveTranscript()
+			if len(turns) != 1 || turns[0].Question != tc.question {
+				t.Fatalf("Transcript = %#v, want raw question %q", turns, tc.question)
+			}
+			if !slices.Equal(turns[0].Skills, tc.wantSkills) {
+				t.Fatalf("Skills = %#v, want %#v", turns[0].Skills, tc.wantSkills)
+			}
+			if strings.Contains(tc.want, "description:") {
+				t.Fatalf("test expectation leaked frontmatter")
+			}
+		})
 	}
 }
 
-func TestAskLaterTurnReExpandsEarlierSkillTurn(t *testing.T) {
+func TestAskLaterTurnReadsEditedSkillFromDisk(t *testing.T) {
 	root := t.TempDir()
-	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+	skillDir := filepath.Join(root, "review")
+	writeSkill(t, skillDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nOld body.")
 
 	stream := &fakeModelStream{chunks: []string{"ok"}}
 	svc := newChatService(stream, nil)
@@ -180,6 +298,11 @@ func TestAskLaterTurnReExpandsEarlierSkillTurn(t *testing.T) {
 	if err := svc.Ask("/review first"); err != nil {
 		t.Fatalf("first Ask: %v", err)
 	}
+	if got := lastUserContent(stream.requests[0]); !strings.Contains(got, "Old body.") {
+		t.Fatalf("first request content = %q, want old Skill body", got)
+	}
+
+	writeSkill(t, skillDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nNew body.")
 	if err := svc.Ask("follow up"); err != nil {
 		t.Fatalf("second Ask: %v", err)
 	}
@@ -187,25 +310,78 @@ func TestAskLaterTurnReExpandsEarlierSkillTurn(t *testing.T) {
 		t.Fatalf("requests = %d, want 2", len(stream.requests))
 	}
 	firstUser := stream.requests[1][0]
-	if firstUser.Role != "user" || !strings.Contains(firstUser.Content, `<skill_content name="review">`) {
-		t.Fatalf("replayed first user message = %#v, want expanded Skill content", firstUser)
+	if firstUser.Role != "user" {
+		t.Fatalf("replayed first message = %#v, want user", firstUser)
+	}
+	if !strings.Contains(firstUser.Content, "New body.") || strings.Contains(firstUser.Content, "Old body.") {
+		t.Fatalf("replayed first user message = %q, want edited Skill body only", firstUser.Content)
+	}
+	if !strings.Contains(firstUser.Content, `<skill name="review" location="`+skillDir+`">`) {
+		t.Fatalf("replayed first user message = %q, want Skill block with location", firstUser.Content)
 	}
 	if lastUserContent(stream.requests[1]) != "follow up" {
 		t.Fatalf("second user content = %q", lastUserContent(stream.requests[1]))
 	}
+
+	if err := os.Remove(filepath.Join(skillDir, skillFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Ask("third"); err != nil {
+		t.Fatalf("third Ask: %v", err)
+	}
+	if len(stream.requests) != 3 {
+		t.Fatalf("requests = %d, want 3", len(stream.requests))
+	}
+	if got := stream.requests[2][0].Content; got != "/review first" {
+		t.Fatalf("deleted Skill replay content = %q, want literal /review first", got)
+	}
 }
 
-func TestSessionPersistsSkillAndReplaysOnResume(t *testing.T) {
+func TestReplayExpandsSkillAddedAfterUnknownTokenTurn(t *testing.T) {
+	root := t.TempDir()
+	stream := &fakeModelStream{chunks: []string{"ok"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+
+	if err := svc.Ask("/fresh hello"); err != nil {
+		t.Fatalf("first Ask: %v", err)
+	}
+	if got := lastUserContent(stream.requests[0]); got != "/fresh hello" {
+		t.Fatalf("first user content = %q, want literal unknown token", got)
+	}
+	if len(svc.liveTranscript()[0].Skills) != 0 {
+		t.Fatalf("Skills = %#v, want none for unknown token", svc.liveTranscript()[0].Skills)
+	}
+
+	skillDir := filepath.Join(root, "fresh")
+	writeSkill(t, skillDir, "---\nname: fresh\ndescription: Fresh skill\n---\n# Fresh\nNew instructions.")
+	if err := svc.Ask("follow up"); err != nil {
+		t.Fatalf("second Ask: %v", err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(stream.requests))
+	}
+	block := skillBlock("fresh", skillDir, "# Fresh\nNew instructions.")
+	if got := stream.requests[1][0].Content; got != block+" hello" {
+		t.Fatalf("replayed first user message = %q, want %q", got, block+" hello")
+	}
+}
+
+func TestSessionPersistsRawQuestionAndSkillNamesThenReplaysLive(t *testing.T) {
 	store := t.TempDir()
 	workspace := t.TempDir()
 	root := t.TempDir()
-	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+	reviewDir := filepath.Join(root, "review")
+	grillDir := filepath.Join(root, "grill")
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+	writeSkill(t, grillDir, "---\nname: grill\ndescription: Grill the plan\n---\n# Grill\nAsk questions.")
+	question := "please /review and /grill first"
 
 	stream := &fakeModelStream{chunks: []string{"first answer"}}
 	svc := newChatService(stream, nil)
 	svc.skillRoots = func(string) []string { return []string{root} }
 	svc.useSessionStore(store, workspace)
-	if err := svc.Ask("/review first"); err != nil {
+	if err := svc.Ask(question); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 
@@ -213,16 +389,25 @@ func TestSessionPersistsSkillAndReplaysOnResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if !strings.Contains(string(raw), `"skill":"review"`) || !strings.Contains(string(raw), `"question":"/review first"`) {
-		t.Fatalf("session JSONL = %s, want stored Skill name and typed question", raw)
+	jsonl := string(raw)
+	if !strings.Contains(jsonl, `"question":"please /review and /grill first"`) {
+		t.Fatalf("session JSONL = %s, want raw question stored", jsonl)
 	}
+	if !strings.Contains(jsonl, `"skills":["review","grill"]`) {
+		t.Fatalf("session JSONL = %s, want Skill names stored", jsonl)
+	}
+	if strings.Contains(jsonl, "Check everything.") || strings.Contains(jsonl, "Ask questions.") {
+		t.Fatalf("session JSONL = %s, must not store expanded Skill bodies", jsonl)
+	}
+
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nEdited body.")
 
 	reopenedStream := &fakeModelStream{chunks: []string{"second answer"}}
 	reopened := newChatService(reopenedStream, nil)
 	reopened.skillRoots = func(string) []string { return []string{root} }
 	reopened.useSessionStore(store, workspace)
 	_, views := reopened.CurrentSession()
-	if len(views) != 1 || views[0].Question != "/review first" {
+	if len(views) != 1 || views[0].Question != question || !slices.Equal(views[0].Skills, []string{"review", "grill"}) {
 		t.Fatalf("resumed turns = %#v", views)
 	}
 	if err := reopened.Ask("follow up"); err != nil {
@@ -231,39 +416,14 @@ func TestSessionPersistsSkillAndReplaysOnResume(t *testing.T) {
 	if len(reopenedStream.requests) != 1 {
 		t.Fatalf("requests = %d, want 1", len(reopenedStream.requests))
 	}
-	if !strings.Contains(reopenedStream.requests[0][0].Content, `<skill_content name="review">`) {
-		t.Fatalf("resumed first user message = %#v, want re-expanded Skill content", reopenedStream.requests[0][0])
+	resumedFirst := reopenedStream.requests[0][0].Content
+	if !strings.Contains(resumedFirst, "Edited body.") {
+		t.Fatalf("resumed first user message = %q, want re-expanded edited Skill body", resumedFirst)
 	}
-}
-
-func TestAskUnknownSkillCommandStaysQuestion(t *testing.T) {
-	root := t.TempDir()
-	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
-
-	stream := &fakeModelStream{chunks: []string{"ok"}}
-	svc := newChatService(stream, nil)
-	svc.skillRoots = func(string) []string { return []string{root} }
-	if err := svc.Ask("/nope hello"); err != nil {
-		t.Fatalf("Ask: %v", err)
+	if !strings.Contains(resumedFirst, skillBlock("review", reviewDir, "# Review\nEdited body.")) {
+		t.Fatalf("resumed first user message = %q, want inline Skill block", resumedFirst)
 	}
-	if got := lastUserContent(stream.requests[0]); got != "/nope hello" {
-		t.Fatalf("user content = %q, want literal question", got)
-	}
-	if svc.liveTranscript()[0].Skill != "" {
-		t.Fatalf("Skill = %q, want empty", svc.liveTranscript()[0].Skill)
-	}
-}
-
-func TestSkillResourceListingIsCapped(t *testing.T) {
-	dir := t.TempDir()
-	for i := 0; i < skillResourceMaxCount+10; i++ {
-		name := fmt.Sprintf("asset-%03d.txt", i)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	resources := listSkillResources(dir)
-	if len(resources) != skillResourceMaxCount {
-		t.Fatalf("resources = %d, want %d", len(resources), skillResourceMaxCount)
+	if !strings.Contains(resumedFirst, skillBlock("grill", grillDir, "# Grill\nAsk questions.")) {
+		t.Fatalf("resumed first user message = %q, want second Skill block", resumedFirst)
 	}
 }
