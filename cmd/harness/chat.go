@@ -213,7 +213,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
-	promptWorkspace := s.workspace
 	workspace := s.workspace
 	if workspace == "" {
 		workspace = defaultWorkspace()
@@ -235,7 +234,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
-	if system := s.systemPrompt(promptWorkspace, scan.Skills); system != "" {
+	if system := s.systemPrompt(workspace, scan.Skills); system != "" {
 		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
 	}
 
