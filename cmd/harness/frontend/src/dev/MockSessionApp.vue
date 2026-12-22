@@ -12,6 +12,7 @@ type Turn = {
   question: string
   answer: string
   pendingCommand: string
+  runningCommand: string
   traces: SessionTraceView[]
 }
 

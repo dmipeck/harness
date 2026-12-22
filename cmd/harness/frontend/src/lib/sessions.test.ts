@@ -31,6 +31,7 @@ describe('turnsFromSessionViews', () => {
         question: 'list files',
         answer: 'done',
         pendingCommand: '',
+        runningCommand: '',
         traces: [{ command: 'ls', approved: true, output: 'a.txt' }],
       },
     ])

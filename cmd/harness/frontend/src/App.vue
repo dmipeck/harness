@@ -19,6 +19,7 @@ type Turn = {
   question: string
   answer: string
   pendingCommand: string
+  runningCommand: string
   traces: ShellTrace[]
 }
 
@@ -176,7 +177,11 @@ async function deleteSession(id: string) {
 }
 
 function waitingForAnswer(turn: Turn, index: number) {
-  return streaming.value && index === turns.value.length - 1 && turn.answer === '' && turn.pendingCommand === ''
+  return streaming.value
+    && index === turns.value.length - 1
+    && turn.answer === ''
+    && turn.pendingCommand === ''
+    && turn.runningCommand === ''
 }
 
 function shellCommand(data: unknown) {
@@ -258,6 +263,7 @@ onMounted(() => {
     }
     const current = turns.value[turns.value.length - 1]
     if (current) {
+      current.runningCommand = ''
       current.pendingCommand = shellCommand(event.data)
     }
   })
@@ -273,6 +279,7 @@ onMounted(() => {
     const result = shellResult(event.data)
     if (current && result) {
       current.pendingCommand = ''
+      current.runningCommand = ''
       current.traces.push(result)
     }
   })
@@ -302,7 +309,7 @@ function removeQueued(index: number) {
 async function askQuestions(questions: string[], fromQueue = false) {
   const sessionId = activeSessionId.value
   const text = questions.join('\n')
-  turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
+  turns.value.push({ question: text, answer: '', pendingCommand: '', runningCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
@@ -331,6 +338,7 @@ async function askQuestions(questions: string[], fromQueue = false) {
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
+        current.runningCommand = ''
       }
     }
     void refreshSessions().catch(() => {
@@ -385,14 +393,38 @@ async function sendQuestion() {
 }
 
 async function approveCommand() {
+  const current = turns.value[turns.value.length - 1]
+  if (!current || current.pendingCommand === '') {
+    return
+  }
+  // Leave "awaiting decision" immediately so Approve is not still actionable
+  // while the host runs the command (shell-result arrives only after it finishes).
+  const command = current.pendingCommand
+  current.pendingCommand = ''
+  current.runningCommand = command
+  void refreshSessions().catch(() => {
+    // Panel refresh is best-effort after Approve.
+  })
   try {
     await Call.ByName('main.ChatService.Approve')
   } catch {
     // Approval is silent if the pending command is already gone.
+    if (current.runningCommand === command) {
+      current.runningCommand = ''
+      current.pendingCommand = command
+    }
   }
 }
 
 async function rejectCommand() {
+  const current = turns.value[turns.value.length - 1]
+  if (current) {
+    current.pendingCommand = ''
+    current.runningCommand = ''
+  }
+  void refreshSessions().catch(() => {
+    // Panel refresh is best-effort after Reject.
+  })
   try {
     await Call.ByName('main.ChatService.Reject')
   } catch {
@@ -414,6 +446,7 @@ async function cancelAnswer() {
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
+        current.runningCommand = ''
       }
     }
   } catch {
@@ -530,6 +563,21 @@ function submitForm() {
               Reject
             </Button>
           </div>
+        </div>
+        <div
+          v-else-if="turn.runningCommand"
+          class="space-y-2 rounded-md border border-border px-3 py-2"
+          data-chat-shell-running
+          role="status"
+          aria-busy="true"
+          aria-label="Running approved command"
+        >
+          <p class="whitespace-pre-wrap font-mono text-sm">
+            {{ turn.runningCommand }}
+          </p>
+          <p class="text-sm text-muted-foreground">
+            Running
+          </p>
         </div>
         <div
           v-if="waitingForAnswer(turn, index)"
