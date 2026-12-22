@@ -206,6 +206,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
+	promptWorkspace := s.workspace
 	skillsByName := map[string]skill{}
 	if len(parseSkillCommands(question)) > 0 || transcriptNeedsSkills(entry.Transcript) {
 		workspace := s.workspace
@@ -228,6 +229,9 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	s.mu.Unlock()
 	if alreadyCanceled {
 		cancel()
+	}
+	if system := s.systemPrompt(promptWorkspace); system != "" {
+		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
 	}
 
 	var answer strings.Builder
