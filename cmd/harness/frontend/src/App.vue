@@ -482,7 +482,7 @@ function submitForm() {
 }
 
 function onComposerKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter') {
+  if (event.key !== 'Enter' || event.isComposing) {
     return
   }
   if (event.ctrlKey || event.metaKey) {
@@ -500,6 +500,10 @@ function onComposerKeydown(event: KeyboardEvent) {
       target.selectionStart = cursor
       target.selectionEnd = cursor
     })
+    return
+  }
+  if (event.shiftKey) {
+    // Browser default inserts a newline; do not submit.
     return
   }
   event.preventDefault()

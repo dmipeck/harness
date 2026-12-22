@@ -116,4 +116,28 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect(askCalls).toEqual([])
     expect(el.value).toBe('line\n')
   }, 15_000)
+
+  it('does not submit while an IME composition is active', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+    await question.setValue('組成')
+
+    await question.trigger('keydown', { key: 'Enter', isComposing: true })
+    await flushPromises()
+
+    expect(askCalls).toEqual([])
+    expect((question.element as HTMLTextAreaElement).value).toBe('組成')
+  }, 15_000)
+
+  it('does not submit when Shift+Enter is pressed', async () => {
+    const app = await mountApp()
+    const question = app.find('#question')
+    await question.setValue('keep')
+
+    await question.trigger('keydown', { key: 'Enter', shiftKey: true })
+    await flushPromises()
+
+    expect(askCalls).toEqual([])
+    expect((question.element as HTMLTextAreaElement).value).toBe('keep')
+  }, 15_000)
 })
