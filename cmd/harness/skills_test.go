@@ -61,6 +61,42 @@ func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	}
 }
 
+func TestDefaultSkillRootsPrecedenceAcrossWorkspaceConfigAndShared(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+
+	writeSkill(t, filepath.Join(workspace, ".agents", "skills", "review"), "---\nname: review\ndescription: workspace\n---\n")
+	writeSkill(t, filepath.Join(xdgConfig, "harness", "skills", "review"), "---\nname: review\ndescription: config\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "dmipeck", "review"), "---\nname: review\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(xdgConfig, "harness", "skills", "config-wins"), "---\nname: config-wins\ndescription: config\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "config-wins"), "---\nname: config-wins\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "shared", "flattened-name"), "---\nname: flattened-name\ndescription: shared only\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.useSessionStore(t.TempDir(), workspace)
+
+	var skills []SkillInfo
+	captureStderr(t, func() {
+		skills = svc.ListSkills()
+	})
+	if len(skills) != 3 {
+		t.Fatalf("ListSkills = %#v, want 3 Skills", skills)
+	}
+	want := []SkillInfo{
+		{Name: "config-wins", Description: "config"},
+		{Name: "flattened-name", Description: "shared only"},
+		{Name: "review", Description: "workspace"},
+	}
+	for i := range want {
+		if skills[i] != want[i] {
+			t.Fatalf("ListSkills = %#v, want %#v", skills, want)
+		}
+	}
+}
+
 func TestDiscoverSkillsRespectsDepthLimit(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, filepath.Join(root, "a", "b", "c"), "---\nname: at-four\ndescription: Included\n---\n")
