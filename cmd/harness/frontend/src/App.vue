@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -544,6 +544,35 @@ function submitForm() {
   canceledBySession[sessionId] = false
   void flushQueued()
 }
+
+function onComposerKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing) {
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    const target = event.target
+    if (!(target instanceof HTMLTextAreaElement)) {
+      return
+    }
+    const start = target.selectionStart
+    const end = target.selectionEnd
+    const value = question.value
+    question.value = `${value.slice(0, start)}\n${value.slice(end)}`
+    void nextTick(() => {
+      const cursor = start + 1
+      target.selectionStart = cursor
+      target.selectionEnd = cursor
+    })
+    return
+  }
+  if (event.shiftKey) {
+    // Browser default inserts a newline; do not submit.
+    return
+  }
+  event.preventDefault()
+  submitForm()
+}
 </script>
 
 <template>
@@ -701,6 +730,7 @@ function submitForm() {
           class="min-h-16 flex-1 resize-none"
           placeholder="Ask a question"
           autocomplete="off"
+          @keydown="onComposerKeydown"
         />
         <Button
           v-if="streaming"
