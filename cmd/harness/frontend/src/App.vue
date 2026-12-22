@@ -26,6 +26,15 @@ function turnHasRunningTrace(turn: Turn) {
   return turn.traces.some((trace) => trace.running === true)
 }
 
+function findRunningTrace(turn: Turn, command?: string): ShellTrace | undefined {
+  return [...turn.traces].reverse().find((trace) => {
+    if (trace.running !== true) {
+      return false
+    }
+    return command === undefined || trace.command === command
+  })
+}
+
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
 
 const question = ref('')
@@ -239,7 +248,7 @@ function shellChunk(data: unknown): { command: string, chunk: string } | null {
 }
 
 function appendShellChunk(turn: Turn, command: string, chunk: string) {
-  const running = [...turn.traces].reverse().find((trace) => trace.running === true && trace.command === command)
+  const running = findRunningTrace(turn, command)
   if (!running) {
     return
   }
@@ -324,8 +333,8 @@ onMounted(() => {
     const result = shellResult(event.data)
     if (current && result) {
       current.pendingCommand = ''
-      const running = [...current.traces].reverse().find((trace) => trace.running === true)
-      if (running && running.command === result.command) {
+      const running = findRunningTrace(current, result.command)
+      if (running) {
         running.approved = result.approved
         running.output = result.output
         running.running = false
@@ -460,7 +469,7 @@ async function approveCommand() {
     await Call.ByName('main.ChatService.Approve')
   } catch {
     // Approval is silent if the pending command is already gone.
-    const running = [...current.traces].reverse().find((trace) => trace.running === true && trace.command === command)
+    const running = findRunningTrace(current, command)
     if (running) {
       current.traces = current.traces.filter((trace) => trace !== running)
       current.pendingCommand = command

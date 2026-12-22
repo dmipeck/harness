@@ -217,6 +217,27 @@ describe('Approve Tool-trace collapsible', () => {
     expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
   }, 15_000)
 
+  it('stops appending shell-chunk text at the 32 KiB cap', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    const almostFull = 'a'.repeat(32 * 1024 - 3)
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: almostFull,
+    })
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'OVERFLOW',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] pre').text().length).toBe(32 * 1024)
+    expect(app.find('[data-chat-shell-output] pre').text().endsWith('OVE')).toBe(true)
+  }, 15_000)
+
   it('settles timeout shell-result to the timeout message only', async () => {
     const app = await mountApp()
     await approvePendingCommand(app)
