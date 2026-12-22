@@ -1757,7 +1757,7 @@ func TestFailedCommandStartTurnStaysOutOfLaterQuestion(t *testing.T) {
 	)
 }
 
-func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
+func TestOpenAIRequestAdvertisesShellAndSkillTools(t *testing.T) {
 	var gotTools []openAITool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req := decodeOpenAIChatRequest(t, r)
@@ -1770,14 +1770,32 @@ func TestOpenAIRequestAdvertisesShellTool(t *testing.T) {
 	if err := handler.Ask("What is two plus two?"); err != nil {
 		t.Fatal(err)
 	}
-	if len(gotTools) != 1 {
-		t.Fatalf("tools = %#v, want one shell tool", gotTools)
+	if len(gotTools) != 2 {
+		t.Fatalf("tools = %#v, want shell and skill tools", gotTools)
 	}
-	if gotTools[0].Type != "function" || gotTools[0].Function.Name != "shell" {
-		t.Fatalf("tool = %#v, want function shell", gotTools[0])
+	tools := map[string]openAITool{}
+	for _, tool := range gotTools {
+		if tool.Type != "function" {
+			t.Fatalf("tool = %#v, want function", tool)
+		}
+		tools[tool.Function.Name] = tool
 	}
-	if _, ok := gotTools[0].Function.Parameters.Properties["command"]; !ok {
-		t.Fatalf("shell parameters = %#v, want command string", gotTools[0].Function.Parameters)
+	shell, ok := tools[shellToolName]
+	if !ok {
+		t.Fatalf("tools = %#v, want shell tool", gotTools)
+	}
+	if _, ok := shell.Function.Parameters.Properties["command"]; !ok {
+		t.Fatalf("shell parameters = %#v, want command string", shell.Function.Parameters)
+	}
+	skillTool, ok := tools[skillToolName]
+	if !ok {
+		t.Fatalf("tools = %#v, want skill tool", gotTools)
+	}
+	if _, ok := skillTool.Function.Parameters.Properties["name"]; !ok {
+		t.Fatalf("skill parameters = %#v, want name string", skillTool.Function.Parameters)
+	}
+	if len(skillTool.Function.Parameters.Required) != 1 || skillTool.Function.Parameters.Required[0] != "name" {
+		t.Fatalf("skill required = %#v, want name", skillTool.Function.Parameters.Required)
 	}
 }
 

@@ -36,23 +36,42 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		"model":    s.model,
 		"stream":   true,
 		"messages": payloadMessages,
-		"tools": []map[string]any{{
-			"type": "function",
-			"function": map[string]any{
-				"name":        shellToolName,
-				"description": "Run one shell command on the host after the user approves it.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"command": map[string]any{
-							"type":        "string",
-							"description": "The shell command string to run.",
+		"tools": []map[string]any{
+			{
+				"type": "function",
+				"function": map[string]any{
+					"name":        shellToolName,
+					"description": "Run one shell command on the host after the user approves it.",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"command": map[string]any{
+								"type":        "string",
+								"description": "The shell command string to run.",
+							},
 						},
+						"required": []string{"command"},
 					},
-					"required": []string{"command"},
 				},
 			},
-		}},
+			{
+				"type": "function",
+				"function": map[string]any{
+					"name":        skillToolName,
+					"description": "Load one Skill's instructions by name.",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name": map[string]any{
+								"type":        "string",
+								"description": "The Skill name to load.",
+							},
+						},
+						"required": []string{"name"},
+					},
+				},
+			},
+		},
 	})
 	if err != nil {
 		return modelTurn{}, err

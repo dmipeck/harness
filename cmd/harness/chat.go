@@ -17,6 +17,7 @@ const (
 	eventShellResult   = "chat:shell-result"
 
 	shellToolName  = "shell"
+	skillToolName  = "skill"
 	shellRejected  = "The command was rejected."
 	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
