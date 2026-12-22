@@ -103,6 +103,7 @@ func discoverSkills(roots []string, maxDepth int) skillScan {
 }
 
 func findSkillFiles(root string, maxDepth int) []string {
+	root = resolveSkillRoot(root)
 	var paths []string
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == root {
@@ -130,6 +131,21 @@ func findSkillFiles(root string, maxDepth int) []string {
 	})
 	sort.Strings(paths)
 	return paths
+}
+
+// resolveSkillRoot follows a symlinked root, since shared Skill installs are
+// commonly linked (e.g. ~/.agents/skills -> dotfiles/skills). Nested symlinks
+// are left untouched so walking cannot loop.
+func resolveSkillRoot(root string) string {
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return root
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return root
+	}
+	return resolved
 }
 
 func loadSkillFile(path string) (skill, []string, bool) {

@@ -62,6 +62,24 @@ func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	}
 }
 
+func TestDiscoverSkillsFollowsSymlinkedRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	writeSkill(t, filepath.Join(realRoot, "mattpocock", "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
+
+	linkRoot := filepath.Join(t.TempDir(), "skills")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	scan := discoverSkills([]string{linkRoot}, defaultSkillsMaxDepth)
+	if len(scan.Skills) != 1 || scan.Skills[0].Name != "review" {
+		t.Fatalf("Skills = %#v, want [review]", scan.Skills)
+	}
+	if scan.Skills[0].Dir != filepath.Join(realRoot, "mattpocock", "review") {
+		t.Fatalf("Dir = %q, want resolved target dir", scan.Skills[0].Dir)
+	}
+}
+
 func TestDefaultSkillRootsPrecedenceAcrossWorkspaceConfigAndShared(t *testing.T) {
 	home := t.TempDir()
 	xdgConfig := t.TempDir()
