@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,29 @@ function findRunningTrace(turn: Turn, command?: string): ShellTrace | undefined 
   })
 }
 
+type SkillToken = {
+  start: number
+  end: number
+  query: string
+}
+
+function skillTokenAt(text: string, cursor: number): SkillToken | null {
+  const pos = Math.max(0, Math.min(cursor, text.length))
+  let start = pos
+  while (start > 0 && !/\s/.test(text[start - 1] ?? '')) {
+    start--
+  }
+  let end = pos
+  while (end < text.length && !/\s/.test(text[end] ?? '')) {
+    end++
+  }
+  const token = text.slice(start, end)
+  if (!token.startsWith('/')) {
+    return null
+  }
+  return { start, end, query: token.slice(1) }
+}
+
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
 
 const question = ref('')
@@ -49,34 +72,22 @@ const workspace = ref('')
 const skills = ref<SkillInfo[]>([])
 const skillPickerDismissed = ref(false)
 const focusedSkillIndex = ref(0)
+const cursorPosition = ref(0)
+const questionInput = ref<ComponentPublicInstance | null>(null)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
-const skillQuery = computed(() => {
-  const value = question.value
-  if (!value.startsWith('/') || /\s/.test(value)) {
-    return null
-  }
-  return value.slice(1)
-})
+const skillToken = computed(() => skillTokenAt(question.value, cursorPosition.value))
 const matchingSkills = computed(() => {
-  const query = skillQuery.value
-  if (query === null) {
+  const token = skillToken.value
+  if (!token) {
     return []
   }
-  const needle = query.toLowerCase()
   return skills.value
-    .filter((skill) => skill.name.toLowerCase().includes(needle))
-    .sort((a, b) => {
-      const aPrefix = a.name.toLowerCase().startsWith(needle)
-      const bPrefix = b.name.toLowerCase().startsWith(needle)
-      if (aPrefix !== bPrefix) {
-        return aPrefix ? -1 : 1
-      }
-      return a.name.localeCompare(b.name)
-    })
+    .filter((skill) => skill.name.startsWith(token.query))
+    .sort((a, b) => a.name.localeCompare(b.name))
 })
 const skillPickerOpen = computed(() =>
-  skillQuery.value !== null && !skillPickerDismissed.value && matchingSkills.value.length > 0,
+  skillToken.value !== null && !skillPickerDismissed.value && matchingSkills.value.length > 0,
 )
 const focusedSkill = computed(() => {
   if (!skillPickerOpen.value) {
@@ -84,10 +95,30 @@ const focusedSkill = computed(() => {
   }
   return matchingSkills.value[Math.min(focusedSkillIndex.value, matchingSkills.value.length - 1)]
 })
+const skillTokenKey = computed(() => {
+  const token = skillToken.value
+  return token ? `${token.start}:${token.query}` : null
+})
 
-watch(skillQuery, () => {
+function syncCursorPosition(event?: Event) {
+  const target = event?.target
+  if (target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = target.selectionStart ?? target.value.length
+  }
+}
+
+watch(skillTokenKey, (key, previous) => {
   focusedSkillIndex.value = 0
   skillPickerDismissed.value = false
+  if (key !== null && previous === null) {
+    void refreshSkills()
+  }
+})
+
+watch(skillPickerDismissed, (dismissed, wasDismissed) => {
+  if (wasDismissed && !dismissed && skillToken.value !== null) {
+    void refreshSkills()
+  }
 })
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
 const nextTurnBySession: Record<string, number> = {}
@@ -595,16 +626,32 @@ function submitForm() {
 }
 
 function acceptSkill(skill: SkillInfo) {
-  question.value = `/${skill.name} `
+  const target = questionInput.value?.$el
+  if (target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = target.selectionStart ?? target.value.length
+  }
+  const token = skillToken.value
+  if (!token) {
+    return
+  }
+  const insertion = `/${skill.name} `
+  const value = question.value
+  const before = value.slice(0, token.start)
+  let after = value.slice(token.end)
+  if (after.startsWith(' ')) {
+    after = after.slice(1)
+  }
+  question.value = `${before}${insertion}${after}`
+  const cursor = before.length + insertion.length
+  cursorPosition.value = cursor
   skillPickerDismissed.value = true
   focusedSkillIndex.value = 0
   void nextTick(() => {
-    const target = document.getElementById('question')
+    const target = questionInput.value?.$el
     if (target instanceof HTMLTextAreaElement) {
-      const end = question.value.length
       target.focus()
-      target.selectionStart = end
-      target.selectionEnd = end
+      target.selectionStart = cursor
+      target.selectionEnd = cursor
     }
   })
 }
@@ -621,13 +668,17 @@ function onComposerKeydown(event: KeyboardEvent) {
   if (event.isComposing) {
     return
   }
-  if (skillPickerOpen.value) {
-    if (event.key === 'ArrowDown') {
+  if (event.target instanceof HTMLTextAreaElement) {
+    cursorPosition.value = event.target.selectionStart ?? event.target.value.length
+  }
+  const token = skillToken.value
+  if (token !== null) {
+    if (skillPickerOpen.value && event.key === 'ArrowDown') {
       event.preventDefault()
       moveSkillFocus(1)
       return
     }
-    if (event.key === 'ArrowUp') {
+    if (skillPickerOpen.value && event.key === 'ArrowUp') {
       event.preventDefault()
       moveSkillFocus(-1)
       return
@@ -639,19 +690,30 @@ function onComposerKeydown(event: KeyboardEvent) {
     }
     if (event.key === 'Tab') {
       event.preventDefault()
-      const skill = focusedSkill.value
-      if (skill) {
-        acceptSkill(skill)
+      if (skillPickerOpen.value) {
+        const skill = focusedSkill.value
+        if (skill) {
+          acceptSkill(skill)
+        }
       }
       return
     }
-    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      event.preventDefault()
-      const skill = focusedSkill.value
-      if (skill) {
-        acceptSkill(skill)
+    if (
+      skillPickerOpen.value
+      && event.key === 'Enter'
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.shiftKey
+    ) {
+      const exact = skills.value.some((skill) => skill.name === token.query)
+      if (!exact) {
+        const skill = focusedSkill.value
+        if (skill) {
+          event.preventDefault()
+          acceptSkill(skill)
+          return
+        }
       }
-      return
     }
   }
   if (event.key !== 'Enter') {
@@ -852,12 +914,16 @@ function onComposerKeydown(event: KeyboardEvent) {
               @mousedown.prevent
               @click="acceptSkill(skill)"
             >
-              <p class="text-sm font-medium">{{ skill.name }}</p>
-              <p class="text-xs text-muted-foreground">{{ skill.description }}</p>
+              <p class="truncate text-sm font-medium">{{ skill.name }}</p>
+              <p
+                class="truncate text-xs text-muted-foreground"
+                :title="skill.description"
+              >{{ skill.description }}</p>
             </li>
           </ul>
           <Textarea
             id="question"
+            ref="questionInput"
             v-model="question"
             class="min-h-16 w-full resize-none"
             placeholder="Ask a question"
@@ -865,6 +931,10 @@ function onComposerKeydown(event: KeyboardEvent) {
             :aria-controls="skillPickerOpen ? 'skill-picker' : undefined"
             :aria-expanded="skillPickerOpen ? 'true' : 'false'"
             aria-autocomplete="list"
+            @input="syncCursorPosition"
+            @click="syncCursorPosition"
+            @keyup="syncCursorPosition"
+            @select="syncCursorPosition"
             @keydown="onComposerKeydown"
           />
         </div>
