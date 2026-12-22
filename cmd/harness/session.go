@@ -34,22 +34,24 @@ type SessionTurnView struct {
 
 // SessionTraceView is one Tool trace on a finished Turn.
 type SessionTraceView struct {
-	Command  string `json:"command"`
-	Approved bool   `json:"approved"`
-	Output   string `json:"output"`
+	Kind     string `json:"kind"`
+	Skill    string `json:"skill,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
+	Output   string `json:"output,omitempty"`
 }
 
 type sessionRecord struct {
-	V         int          `json:"v"`
-	Kind      string       `json:"kind"`
-	ID        string       `json:"id,omitempty"`
-	Title     string       `json:"title,omitempty"`
-	UpdatedAt time.Time    `json:"updated_at,omitempty"`
-	Question  string       `json:"question,omitempty"`
-	Skills    []string     `json:"skills,omitempty"`
-	Skill     string       `json:"skill,omitempty"`
-	Answer    string       `json:"answer,omitempty"`
-	Traces    []shellTrace `json:"traces,omitempty"`
+	V         int         `json:"v"`
+	Kind      string      `json:"kind"`
+	ID        string      `json:"id,omitempty"`
+	Title     string      `json:"title,omitempty"`
+	UpdatedAt time.Time   `json:"updated_at,omitempty"`
+	Question  string      `json:"question,omitempty"`
+	Skills    []string    `json:"skills,omitempty"`
+	Skill     string      `json:"skill,omitempty"`
+	Answer    string      `json:"answer,omitempty"`
+	Traces    []toolTrace `json:"traces,omitempty"`
 }
 
 type sessionEntry struct {
@@ -359,7 +361,13 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 		}
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
 		for _, trace := range turn.Traces {
+			kind := trace.Kind
+			if kind == "" {
+				kind = traceKindShell
+			}
 			traces = append(traces, SessionTraceView{
+				Kind:     kind,
+				Skill:    trace.Skill,
 				Command:  trace.Command,
 				Approved: trace.Approved,
 				Output:   trace.Output,
@@ -533,11 +541,17 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 			if len(skills) == 0 && rec.Skill != "" {
 				skills = []string{rec.Skill}
 			}
+			traces := append([]toolTrace(nil), rec.Traces...)
+			for i := range traces {
+				if traces[i].Kind == "" {
+					traces[i].Kind = traceKindShell
+				}
+			}
 			entry.Turns = append(entry.Turns, chatTurn{
 				Question: rec.Question,
 				Skills:   skills,
 				Answer:   rec.Answer,
-				Traces:   rec.Traces,
+				Traces:   traces,
 			})
 		}
 	}

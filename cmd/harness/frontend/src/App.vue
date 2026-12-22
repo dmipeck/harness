@@ -9,26 +9,32 @@ import { createSessionApi, type SkillInfo } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
   type SessionInfo,
-  type SessionTraceView,
   type SessionTurnView,
+  type ShellTraceView,
+  type SkillTraceView,
 } from '@/lib/sessions'
 
-type ShellTrace = SessionTraceView & { running?: boolean }
+type ShellTrace = ShellTraceView & { running?: boolean }
+type TurnTrace = ShellTrace | SkillTraceView
 
 type Turn = {
   question: string
   answer: string
   pendingCommand: string
-  traces: ShellTrace[]
+  traces: TurnTrace[]
+}
+
+function isSkillTrace(trace: TurnTrace): trace is SkillTraceView {
+  return trace.kind === 'skill'
 }
 
 function turnHasRunningTrace(turn: Turn) {
-  return turn.traces.some((trace) => trace.running === true)
+  return turn.traces.some((trace) => !isSkillTrace(trace) && trace.running === true)
 }
 
 function findRunningTrace(turn: Turn, command?: string): ShellTrace | undefined {
-  return [...turn.traces].reverse().find((trace) => {
-    if (trace.running !== true) {
+  return [...turn.traces].reverse().find((trace): trace is ShellTrace => {
+    if (isSkillTrace(trace) || trace.running !== true) {
       return false
     }
     return command === undefined || trace.command === command
@@ -587,7 +593,7 @@ async function cancelAnswer() {
       if (current) {
         current.pendingCommand = ''
         for (const trace of current.traces) {
-          if (trace.running) {
+          if (!isSkillTrace(trace) && trace.running) {
             trace.running = false
           }
         }
@@ -775,33 +781,46 @@ function onComposerKeydown(event: KeyboardEvent) {
         >
           {{ turn.question }}
         </p>
-        <div
+        <template
           v-for="(trace, traceIndex) in turn.traces"
           :key="traceIndex"
-          class="space-y-2"
-          data-chat-shell-trace
         >
-          <p class="whitespace-pre-wrap font-mono text-sm">
-            {{ trace.command }}
-          </p>
-          <p
-            v-if="!trace.approved"
-            class="text-sm text-muted-foreground"
+          <div
+            v-if="isSkillTrace(trace)"
+            class="space-y-2"
+            data-chat-skill-trace
           >
-            Rejected
-          </p>
-          <details
+            <p class="whitespace-pre-wrap font-mono text-sm">
+              {{ trace.skill }}
+            </p>
+          </div>
+          <div
             v-else
-            class="rounded-md border border-border px-3 py-2"
-            data-chat-shell-output
-            :aria-busy="trace.running ? 'true' : undefined"
+            class="space-y-2"
+            data-chat-shell-trace
           >
-            <summary class="cursor-pointer text-sm">
-              {{ trace.running ? 'Running' : 'Command output' }}
-            </summary>
-            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
-          </details>
-        </div>
+            <p class="whitespace-pre-wrap font-mono text-sm">
+              {{ trace.command }}
+            </p>
+            <p
+              v-if="!trace.approved"
+              class="text-sm text-muted-foreground"
+            >
+              Rejected
+            </p>
+            <details
+              v-else
+              class="rounded-md border border-border px-3 py-2"
+              data-chat-shell-output
+              :aria-busy="trace.running ? 'true' : undefined"
+            >
+              <summary class="cursor-pointer text-sm">
+                {{ trace.running ? 'Running' : 'Command output' }}
+              </summary>
+              <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
+            </details>
+          </div>
+        </template>
         <div
           v-if="turn.pendingCommand"
           class="space-y-2 rounded-md border border-border px-3 py-2"

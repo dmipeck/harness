@@ -18,6 +18,8 @@ const (
 
 	shellToolName  = "shell"
 	skillToolName  = "skill"
+	traceKindShell = "shell"
+	traceKindSkill = "skill"
 	shellRejected  = "The command was rejected."
 	shellTimedOut  = "The command timed out."
 	shellOutputCap = 32 * 1024
@@ -110,15 +112,17 @@ type chatTurn struct {
 	Question string
 	Skills   []string
 	Answer   string
-	Traces   []shellTrace
+	Traces   []toolTrace
 }
 
-// shellTrace is one approved or rejected command kept with a finished turn.
-type shellTrace struct {
-	ID       string
-	Command  string
-	Approved bool
-	Output   string
+// toolTrace is one shell or skill Tool request kept with a finished turn.
+type toolTrace struct {
+	Kind     string `json:"kind,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
+	Output   string `json:"output,omitempty"`
+	Skill    string `json:"skill,omitempty"`
 }
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
@@ -236,7 +240,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 
 	var answer strings.Builder
-	var traces []shellTrace
+	var traces []toolTrace
 	var err error
 	for {
 		var outcome modelTurn
@@ -269,6 +273,11 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			if callID == "" {
 				callID = "call_skill"
 			}
+			traces = append(traces, toolTrace{
+				Kind:  traceKindSkill,
+				ID:    callID,
+				Skill: outcome.Tool.Skill,
+			})
 			messages = append(messages,
 				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
 					ID:    callID,
@@ -428,7 +437,7 @@ func (s *ChatService) decide(decision commandDecision) {
 	}
 }
 
-func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (shellTrace, bool, error) {
+func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int, tool *toolRequest) (toolTrace, bool, error) {
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	entry := s.sessions[sessionID]
@@ -449,7 +458,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			entry.pendingCommand = ""
 		}
 		s.mu.Unlock()
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	s.mu.Lock()
@@ -462,7 +471,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	}
 	s.mu.Unlock()
 	if wasCanceled {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 
 	approved := decision == decisionApprove
@@ -470,7 +479,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if approved {
 		workspace := s.shellWorkspace()
 		if workspaceMissing(workspace) {
-			return shellTrace{}, false, errMissingWorkspace
+			return toolTrace{}, false, errMissingWorkspace
 		}
 		var err error
 		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
@@ -481,7 +490,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			})
 		})
 		if err != nil {
-			return shellTrace{}, false, err
+			return toolTrace{}, false, err
 		}
 	}
 	s.mu.Lock()
@@ -489,7 +498,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	wasCanceled = entry != nil && entry.canceledTurn == turn
 	s.mu.Unlock()
 	if wasCanceled || ctx.Err() != nil {
-		return shellTrace{}, false, nil
+		return toolTrace{}, false, nil
 	}
 	s.emit(eventShellResult, shellResultEvent{
 		SessionID: sessionID,
@@ -501,7 +510,8 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	if callID == "" {
 		callID = "call_shell"
 	}
-	return shellTrace{
+	return toolTrace{
+		Kind:     traceKindShell,
 		ID:       callID,
 		Command:  tool.Command,
 		Approved: approved,
@@ -536,6 +546,20 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
+			if trace.Kind == traceKindSkill {
+				if callID == "" {
+					callID = "call_skill"
+				}
+				messages = append(messages,
+					chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+						ID:    callID,
+						Name:  skillToolName,
+						Skill: trace.Skill,
+					}}},
+					chatMessage{Role: "tool", Content: skillReplayResult(trace.Skill, skills), ToolCallID: callID},
+				)
+				continue
+			}
 			if callID == "" {
 				callID = "call_shell"
 			}

@@ -329,6 +329,23 @@ func skillToolResult(name string, skills map[string]skill) string {
 	return fresh.inlineBlock()
 }
 
+// skillReplayResult rebuilds a persisted skill trace's result from the current file.
+// A disappeared or invalid Skill becomes an unavailable result so the Tool call stays paired.
+func skillReplayResult(name string, skills map[string]skill) string {
+	sk, ok := skills[name]
+	if !ok {
+		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
+	}
+	fresh, _, ok := loadSkillFile(filepath.Join(sk.Dir, skillFileName))
+	if !ok {
+		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
+	}
+	if !fresh.modelInvocable() {
+		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
+	}
+	return fresh.inlineBlock()
+}
+
 func (s *ChatService) skillRootsLocked(workspace string) []string {
 	if s.skillRoots != nil {
 		return s.skillRoots(workspace)
