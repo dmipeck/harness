@@ -100,3 +100,136 @@ func TestOldShellTraceJSONLLoadsReplaysAndViews(t *testing.T) {
 		callID: "call_shell", command: "printf %s old", result: "old",
 	}}, "first answer", "What did that print?")
 }
+
+func stripSystemMessage(messages []chatMessage) []chatMessage {
+	if len(messages) > 0 && messages[0].Role == "system" {
+		return messages[1:]
+	}
+	return messages
+}
+
+func persistSkillActivation(t *testing.T, store, workspace, root string) {
+	t.Helper()
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{skill: "review"},
+		{chunks: []string{"first answer"}},
+	}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.useSessionStore(store, workspace)
+	if err := svc.Ask("please review"); err != nil {
+		t.Fatalf("first Ask: %v", err)
+	}
+}
+
+func TestSkillTraceReplayReadsCurrentSkillFile(t *testing.T) {
+	store := t.TempDir()
+	_, workspace := isolatedInstructionEnv(t)
+	root := t.TempDir()
+	reviewDir := filepath.Join(root, "review")
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nOld body.")
+	persistSkillActivation(t, store, workspace, root)
+
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nEdited body.")
+
+	later := &fakeModelStream{chunks: []string{"second answer"}}
+	reopened := newChatService(later, nil)
+	reopened.skillRoots = func(string) []string { return []string{root} }
+	reopened.useSessionStore(store, workspace)
+	if err := reopened.Ask("follow up"); err != nil {
+		t.Fatalf("Ask after resume: %v", err)
+	}
+	if len(later.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(later.requests))
+	}
+	messages := stripSystemMessage(later.requests[0])
+	if len(messages) != 5 {
+		t.Fatalf("provider messages = %#v, want 5", messages)
+	}
+	if messages[1].Role != "assistant" || len(messages[1].ToolCalls) != 1 {
+		t.Fatalf("assistant tool call = %#v, want one skill call", messages[1])
+	}
+	call := messages[1].ToolCalls[0]
+	if call.ID != "call_skill" || call.Name != skillToolName || call.Skill != "review" {
+		t.Fatalf("tool call = %#v, want call_skill skill review", call)
+	}
+	result := messages[2]
+	if result.Role != "tool" || result.ToolCallID != "call_skill" {
+		t.Fatalf("tool result = %#v, want paired call_skill result", result)
+	}
+	if !strings.Contains(result.Content, "# Review\nEdited body.") || strings.Contains(result.Content, "Old body.") {
+		t.Fatalf("replayed skill result = %q, want edited current body only", result.Content)
+	}
+	if !strings.Contains(result.Content, reviewDir) {
+		t.Fatalf("replayed skill result = %q, want base directory %q", result.Content, reviewDir)
+	}
+}
+
+func TestSkillTraceReplayMissingOrInvalidFileReturnsUnavailablePairedResult(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, skillPath string)
+	}{
+		{
+			name: "missing",
+			mutate: func(t *testing.T, skillPath string) {
+				if err := os.Remove(skillPath); err != nil {
+					t.Fatalf("Remove: %v", err)
+				}
+			},
+		},
+		{
+			name: "invalid",
+			mutate: func(t *testing.T, skillPath string) {
+				if err := os.WriteFile(skillPath, []byte("---\nname: review\n---\n# Review\nMissing description."), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := t.TempDir()
+			_, workspace := isolatedInstructionEnv(t)
+			root := t.TempDir()
+			skillPath := writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nOld body.")
+			persistSkillActivation(t, store, workspace, root)
+			tc.mutate(t, skillPath)
+
+			later := &fakeModelStream{chunks: []string{"second answer"}}
+			reopened := newChatService(later, nil)
+			reopened.skillRoots = func(string) []string { return []string{root} }
+			reopened.useSessionStore(store, workspace)
+
+			_, views := reopened.CurrentSession()
+			if len(views) != 1 || len(views[0].Traces) != 1 || views[0].Traces[0].Kind != traceKindSkill || views[0].Traces[0].Skill != "review" {
+				t.Fatalf("resumed views = %#v, want the skill trace", views)
+			}
+			if err := reopened.Ask("follow up"); err != nil {
+				t.Fatalf("Ask after resume: %v", err)
+			}
+			if len(later.requests) != 1 {
+				t.Fatalf("provider requests = %d, want 1", len(later.requests))
+			}
+			messages := stripSystemMessage(later.requests[0])
+			if len(messages) != 5 {
+				t.Fatalf("provider messages = %#v, want 5", messages)
+			}
+			if messages[1].Role != "assistant" || len(messages[1].ToolCalls) != 1 {
+				t.Fatalf("assistant tool call = %#v, want one skill call", messages[1])
+			}
+			call := messages[1].ToolCalls[0]
+			if call.ID != "call_skill" || call.Name != skillToolName || call.Skill != "review" {
+				t.Fatalf("tool call = %#v, want call_skill skill review", call)
+			}
+			result := messages[2]
+			if result.Role != "tool" || result.ToolCallID != "call_skill" {
+				t.Fatalf("tool result = %#v, want paired call_skill result", result)
+			}
+			if !strings.HasPrefix(result.Content, "Error:") || !strings.Contains(result.Content, "unavailable") || !strings.Contains(result.Content, "review") {
+				t.Fatalf("replayed unavailable result = %q, want Error mentioning unavailable review", result.Content)
+			}
+		})
+	}
+}

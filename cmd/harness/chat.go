@@ -546,6 +546,20 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
+			if trace.Kind == traceKindSkill {
+				if callID == "" {
+					callID = "call_skill"
+				}
+				messages = append(messages,
+					chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+						ID:    callID,
+						Name:  skillToolName,
+						Skill: trace.Skill,
+					}}},
+					chatMessage{Role: "tool", Content: skillReplayResult(trace.Skill, skills), ToolCallID: callID},
+				)
+				continue
+			}
 			if callID == "" {
 				callID = "call_shell"
 			}
