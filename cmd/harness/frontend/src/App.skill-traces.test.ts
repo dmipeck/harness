@@ -94,4 +94,40 @@ describe('Skill Tool traces in the transcript', () => {
     expect(wrapper.find('[data-chat-approve]').exists()).toBe(false)
     expect(wrapper.find('[data-chat-reject]').exists()).toBe(false)
   })
+
+  it('shows a model-invoked skill trace live while the turn streams', async () => {
+    setCall('main.ChatService.CurrentSession', async () => ({
+      info: sessionInfo,
+      turns: [],
+    }))
+    let releaseAsk: (() => void) | undefined
+    setCall('main.ChatService.AskTurn', async () => {
+      await new Promise<void>((resolve) => {
+        releaseAsk = resolve
+      })
+      return null
+    })
+    const { default: App } = await import('./App.vue')
+    wrapper = mount(App)
+    await flushPromises()
+
+    const question = wrapper.find('#question')
+    await question.setValue('use review')
+    await question.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    for (const handler of eventHandlers['chat:skill-trace'] ?? []) {
+      handler({ data: { sessionId: 'sess-1', skill: 'review' } })
+    }
+    await flushPromises()
+
+    const skillTraces = wrapper.findAll('[data-chat-skill-trace]')
+    expect(skillTraces).toHaveLength(1)
+    expect(skillTraces[0].text()).toContain('review')
+    expect(skillTraces[0].find('[data-chat-approve]').exists()).toBe(false)
+    expect(skillTraces[0].find('[data-chat-reject]').exists()).toBe(false)
+
+    releaseAsk?.()
+    await flushPromises()
+  })
 })

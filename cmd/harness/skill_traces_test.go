@@ -55,6 +55,36 @@ func TestSkillToolActivationRecordsPersistsAndViewsSkillTrace(t *testing.T) {
 	}
 }
 
+func TestSkillToolActivationEmitsLiveTraceEvent(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nBody.")
+
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{skill: "review"},
+		{chunks: []string{"reviewed"}},
+	}}
+	var got []skillTraceEvent
+	svc := newSkillToolChatService(t, root, stream, func(name string, data any) {
+		if name != eventSkillTrace {
+			return
+		}
+		ev, ok := data.(skillTraceEvent)
+		if !ok {
+			t.Fatalf("skill trace data = %T, want skillTraceEvent", data)
+		}
+		got = append(got, ev)
+	})
+	if err := svc.Ask("please review this"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("skill trace events = %#v, want one", got)
+	}
+	if got[0].Skill != "review" || got[0].SessionID == "" {
+		t.Fatalf("skill trace event = %#v, want skill review with session id", got[0])
+	}
+}
+
 func writeOldShellSession(t *testing.T, store, workspace, id string) {
 	t.Helper()
 	path := sessionPath(store, workspace, id)

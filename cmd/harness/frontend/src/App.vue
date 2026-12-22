@@ -4,7 +4,7 @@ import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { eventChunkText, eventErrorText, eventSessionId } from '@/lib/chatEvents'
+import { eventChunkText, eventErrorText, eventSessionId, eventSkillName } from '@/lib/chatEvents'
 import { createSessionApi, type SkillInfo } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
@@ -360,6 +360,7 @@ let stopError: (() => void) | undefined
 let stopShellRequest: (() => void) | undefined
 let stopShellChunk: (() => void) | undefined
 let stopShellResult: (() => void) | undefined
+let stopSkillTrace: (() => void) | undefined
 
 onMounted(() => {
   stopChunk = Events.On('chat:answer-chunk', (event) => {
@@ -439,6 +440,20 @@ onMounted(() => {
       }
     }
   })
+  stopSkillTrace = Events.On('chat:skill-trace', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
+    if (!acceptingAnswer.value) {
+      return
+    }
+    const skill = eventSkillName(event.data)
+    const current = turns.value[turns.value.length - 1]
+    if (current && skill !== '') {
+      current.traces.push({ kind: 'skill', skill })
+    }
+  })
   void loadCurrentSession().catch((err) => {
     if (error.value === '') {
       error.value = err instanceof Error && err.message !== ''
@@ -454,6 +469,7 @@ onUnmounted(() => {
   stopShellRequest?.()
   stopShellChunk?.()
   stopShellResult?.()
+  stopSkillTrace?.()
 })
 
 function removeQueued(index: number) {

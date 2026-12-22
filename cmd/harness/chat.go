@@ -15,6 +15,7 @@ const (
 	eventShellRequest  = "chat:shell-request"
 	eventShellChunk    = "chat:shell-chunk"
 	eventShellResult   = "chat:shell-result"
+	eventSkillTrace    = "chat:skill-trace"
 
 	shellToolName  = "shell"
 	skillToolName  = "skill"
@@ -89,6 +90,12 @@ type shellResultEvent struct {
 	Command   string `json:"command"`
 	Approved  bool   `json:"approved"`
 	Output    string `json:"output"`
+}
+
+// skillTraceEvent announces a model-invoked Skill so the transcript can show it live.
+type skillTraceEvent struct {
+	SessionID string `json:"sessionId"`
+	Skill     string `json:"skill"`
 }
 
 type commandDecision int
@@ -273,6 +280,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 				ID:    callID,
 				Skill: outcome.Tool.Skill,
 			})
+			s.emit(eventSkillTrace, skillTraceEvent{SessionID: sessionID, Skill: outcome.Tool.Skill})
 			messages = append(messages,
 				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
 					ID:    callID,
