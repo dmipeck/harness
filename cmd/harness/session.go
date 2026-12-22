@@ -26,16 +26,18 @@ type SessionInfo struct {
 
 // SessionTurnView is one finished Turn shown after switch or resume.
 type SessionTurnView struct {
-	Question string             `json:"question"`
-	Answer   string             `json:"answer"`
-	Traces   []SessionTraceView `json:"traces"`
+	Question  string             `json:"question"`
+	Answer    string             `json:"answer"`
+	Reasoning string             `json:"reasoning,omitempty"`
+	Traces    []SessionTraceView `json:"traces"`
 }
 
 // SessionTraceView is one Tool trace on a finished Turn.
 type SessionTraceView struct {
-	Command  string `json:"command"`
-	Approved bool   `json:"approved"`
-	Output   string `json:"output"`
+	Command          string `json:"command"`
+	Approved         bool   `json:"approved"`
+	Output           string `json:"output"`
+	ReasoningContent string `json:"reasoningContent,omitempty"`
 }
 
 type sessionRecord struct {
@@ -46,6 +48,7 @@ type sessionRecord struct {
 	UpdatedAt time.Time    `json:"updated_at,omitempty"`
 	Question  string       `json:"question,omitempty"`
 	Answer    string       `json:"answer,omitempty"`
+	Reasoning string       `json:"reasoning,omitempty"`
 	Traces    []shellTrace `json:"traces,omitempty"`
 }
 
@@ -357,15 +360,17 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
 		for _, trace := range turn.Traces {
 			traces = append(traces, SessionTraceView{
-				Command:  trace.Command,
-				Approved: trace.Approved,
-				Output:   trace.Output,
+				Command:          trace.Command,
+				Approved:         trace.Approved,
+				Output:           trace.Output,
+				ReasoningContent: trace.ReasoningContent,
 			})
 		}
 		out = append(out, SessionTurnView{
-			Question: turn.Question,
-			Answer:   turn.Answer,
-			Traces:   traces,
+			Question:  turn.Question,
+			Answer:    turn.Answer,
+			Reasoning: turn.Reasoning,
+			Traces:    traces,
 		})
 	}
 	return out
@@ -422,11 +427,12 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		}
 	}
 	return enc.Encode(sessionRecord{
-		V:        sessionRecordVersion,
-		Kind:     "turn",
-		Question: turn.Question,
-		Answer:   turn.Answer,
-		Traces:   turn.Traces,
+		V:         sessionRecordVersion,
+		Kind:      "turn",
+		Question:  turn.Question,
+		Answer:    turn.Answer,
+		Reasoning: turn.Reasoning,
+		Traces:    turn.Traces,
 	})
 }
 
@@ -525,9 +531,10 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 				continue
 			}
 			entry.Turns = append(entry.Turns, chatTurn{
-				Question: rec.Question,
-				Answer:   rec.Answer,
-				Traces:   rec.Traces,
+				Question:  rec.Question,
+				Answer:    rec.Answer,
+				Reasoning: rec.Reasoning,
+				Traces:    rec.Traces,
 			})
 		}
 	}

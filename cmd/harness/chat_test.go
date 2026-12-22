@@ -1978,10 +1978,11 @@ func TestAskSendsEarlierTurnsOnSecondOpenAIRequest(t *testing.T) {
 }
 
 type openAIChatMessage struct {
-	Role       string              `json:"role"`
-	Content    string              `json:"content"`
-	ToolCallID string              `json:"tool_call_id"`
-	ToolCalls  []openAIToolCallMsg `json:"tool_calls"`
+	Role             string              `json:"role"`
+	Content          string              `json:"content"`
+	ReasoningContent string              `json:"reasoning_content"`
+	ToolCallID       string              `json:"tool_call_id"`
+	ToolCalls        []openAIToolCallMsg `json:"tool_calls"`
 }
 
 type openAIToolCallMsg struct {
@@ -2176,7 +2177,7 @@ type fakeModelStream struct {
 	requests [][]chatMessage
 }
 
-func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (f *fakeModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	f.requests = append(f.requests, copied)
 	for _, chunk := range f.chunks {
@@ -2301,7 +2302,7 @@ func (s *fakeCancelStream) aborted() bool {
 	return s.canceled
 }
 
-func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.mu.Lock()
 	s.requests = append(s.requests, copied)
@@ -2331,7 +2332,7 @@ func (s *fakeCancelStream) Stream(ctx context.Context, messages []chatMessage, o
 	return modelTurn{}, call.err
 }
 
-func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *sequencedModelStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.requests = append(s.requests, copied)
 	if s.next >= len(s.steps) {
@@ -2359,7 +2360,7 @@ type fakeToolStream struct {
 	requests [][]chatMessage
 }
 
-func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *fakeToolStream) Stream(_ context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.requests = append(s.requests, copied)
 	if s.next >= len(s.steps) {

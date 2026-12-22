@@ -9,17 +9,20 @@ export type SessionTraceView = {
   command: string
   approved: boolean
   output: string
+  reasoningContent?: string
 }
 
 export type SessionTurnView = {
   question: string
   answer: string
+  reasoning?: string
   traces: SessionTraceView[]
 }
 
 export type ChatTurn = {
   question: string
   answer: string
+  reasoningBlocks: string[]
   pendingCommand: string
   traces: SessionTraceView[]
 }
@@ -88,14 +91,22 @@ export function normalizeSessionTurnView(value: unknown): SessionTurnView | null
       if (command === '') {
         continue
       }
+      const reasoningContent = stringField(trace, 'reasoningContent', 'ReasoningContent')
       traces.push({
         command,
         approved: boolField(trace, 'approved', 'Approved'),
         output: stringField(trace, 'output', 'Output'),
+        ...(reasoningContent === '' ? {} : { reasoningContent }),
       })
     }
   }
-  return { question, answer, traces }
+  const reasoning = stringField(record, 'reasoning', 'Reasoning')
+  return {
+    question,
+    answer,
+    ...(reasoning === '' ? {} : { reasoning }),
+    traces,
+  }
 }
 
 export function normalizeSessionList(value: unknown): SessionInfo[] {
@@ -157,6 +168,10 @@ export function turnsFromSessionViews(views: SessionTurnView[]): ChatTurn[] {
   return views.map((view) => ({
     question: view.question,
     answer: view.answer,
+    reasoningBlocks: [
+      ...view.traces.map((trace) => trace.reasoningContent ?? ''),
+      view.reasoning ?? '',
+    ].filter((reasoning) => reasoning !== ''),
     pendingCommand: '',
     traces: view.traces.map((trace) => ({ ...trace })),
   }))
