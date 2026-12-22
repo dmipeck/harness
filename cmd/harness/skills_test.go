@@ -20,6 +20,27 @@ func writeSkill(t *testing.T, dir, content string) string {
 	return path
 }
 
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+	fn()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	os.Stderr = old
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	return string(data)
+}
+
 func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, filepath.Join(root, "dmipeck", "golang", "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n# API\n")
@@ -128,8 +149,54 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	if len(scan.Skills) != 2 || !names["missing-name"] || !names["Odd"] {
 		t.Fatalf("Skills = %#v, want missing-name and Odd", scan.Skills)
 	}
-	if len(scan.Warnings) != 5 {
-		t.Fatalf("Warnings = %#v, want 5 diagnostics", scan.Warnings)
+	if len(scan.Warnings) != 6 {
+		t.Fatalf("Warnings = %#v, want 6 diagnostics", scan.Warnings)
+	}
+}
+
+func TestDiscoverSkillsWarnsWhenNameDiffersFromDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n")
+
+	var scan skillScan
+	stderr := captureStderr(t, func() {
+		scan = discoverSkills([]string{root}, defaultSkillsMaxDepth)
+	})
+	if len(scan.Skills) != 1 || scan.Skills[0].Name != "golang-api" {
+		t.Fatalf("Skills = %#v, want golang-api loaded", scan.Skills)
+	}
+	if !strings.Contains(stderr, "golang-api") || !strings.Contains(stderr, "does not match") {
+		t.Fatalf("stderr = %q, want name/directory mismatch warning", stderr)
+	}
+}
+
+func TestListSkillsReportsDiscoveryWarningsOnStderr(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	sharedRoot := t.TempDir()
+	writeSkill(t, filepath.Join(workspaceRoot, "review"), "---\nname: review\ndescription: workspace\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "review"), "---\nname: review\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "no-description"), "---\nname: no-description\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "broken"), "---\nname: [broken\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "missing-name"), "---\ndescription: Falls back\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "different-dir"), "---\nname: actual-name\ndescription: Mismatched name\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{workspaceRoot, sharedRoot} }
+
+	var got []SkillInfo
+	stderr := captureStderr(t, func() {
+		got = svc.ListSkills()
+	})
+	if len(got) != 3 {
+		t.Fatalf("ListSkills = %#v, want review, missing-name, actual-name", got)
+	}
+	if got[0].Name != "actual-name" || got[1].Name != "missing-name" || got[2].Name != "review" || got[2].Description != "workspace" {
+		t.Fatalf("ListSkills = %#v", got)
+	}
+	for _, want := range []string{"missing description", "invalid frontmatter", "missing name", "does not match", "shadowed"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, missing %q", stderr, want)
+		}
 	}
 }
 

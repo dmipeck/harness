@@ -41,6 +41,12 @@ type skillScan struct {
 	Warnings []string
 }
 
+func (scan *skillScan) warn(format string, args ...any) {
+	warning := fmt.Sprintf(format, args...)
+	scan.Warnings = append(scan.Warnings, warning)
+	fmt.Fprintln(os.Stderr, warning)
+}
+
 func (scan skillScan) byName() map[string]skill {
 	byName := make(map[string]skill, len(scan.Skills))
 	for _, sk := range scan.Skills {
@@ -76,12 +82,14 @@ func discoverSkills(roots []string, maxDepth int) skillScan {
 		}
 		for _, path := range findSkillFiles(root, maxDepth) {
 			sk, warnings, ok := loadSkillFile(path)
-			scan.Warnings = append(scan.Warnings, warnings...)
+			for _, warning := range warnings {
+				scan.warn("%s", warning)
+			}
 			if !ok {
 				continue
 			}
 			if winner, exists := winners[sk.Name]; exists {
-				scan.Warnings = append(scan.Warnings, fmt.Sprintf("Skill %q at %s shadowed by %s", sk.Name, path, winner))
+				scan.warn("Skill %q at %s shadowed by %s", sk.Name, path, winner)
 				continue
 			}
 			winners[sk.Name] = path
@@ -146,6 +154,9 @@ func loadSkillFile(path string) (skill, []string, bool) {
 		warnings = append(warnings, fmt.Sprintf("Skill %s: missing name; using directory name %q", path, name))
 	} else if !validSkillName(name) {
 		warnings = append(warnings, fmt.Sprintf("Skill %s: name %q should use lowercase letters, digits, and hyphens", path, name))
+	}
+	if dirName := filepath.Base(dir); name != dirName {
+		warnings = append(warnings, fmt.Sprintf("Skill %s: name %q does not match directory name %q", path, name, dirName))
 	}
 	description := strings.TrimSpace(front.Description)
 	if description == "" {
