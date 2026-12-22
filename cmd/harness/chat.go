@@ -131,6 +131,7 @@ type ChatService struct {
 	nextTurn       int
 	commandTimeout time.Duration
 	skillRoots     func(workspace string) []string
+	skillsMaxDepth int
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -211,7 +212,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if workspace == "" {
 			workspace = defaultWorkspace()
 		}
-		skillsByName = discoverSkills(s.skillRootsLocked(workspace)).byName()
+		skillsByName = discoverSkills(s.skillRootsLocked(workspace), s.skillMaxDepthLocked()).byName()
 	}
 	record := chatTurn{Question: question}
 	if token, _ := splitSkillCommand(question); token != "" {

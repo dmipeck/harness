@@ -13,7 +13,6 @@ import (
 
 const (
 	skillFileName         = "SKILL.md"
-	skillScanMaxDepth     = 4
 	skillResourceMaxCount = 50
 	skillResourceMaxBytes = 4096
 )
@@ -59,14 +58,17 @@ func defaultSkillRoots(workspace string) []string {
 }
 
 // discoverSkills scans skill roots in precedence order; earlier roots win name collisions.
-func discoverSkills(roots []string) skillScan {
+func discoverSkills(roots []string, maxDepth int) skillScan {
+	if maxDepth <= 0 {
+		maxDepth = defaultSkillsMaxDepth
+	}
 	var scan skillScan
 	winners := map[string]string{}
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		for _, path := range findSkillFiles(root) {
+		for _, path := range findSkillFiles(root, maxDepth) {
 			sk, warnings, ok := loadSkillFile(path)
 			scan.Warnings = append(scan.Warnings, warnings...)
 			if !ok {
@@ -86,7 +88,7 @@ func discoverSkills(roots []string) skillScan {
 	return scan
 }
 
-func findSkillFiles(root string) []string {
+func findSkillFiles(root string, maxDepth int) []string {
 	var paths []string
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == root {
@@ -98,12 +100,12 @@ func findSkillFiles(root string) []string {
 		}
 		depth := strings.Count(filepath.ToSlash(rel), "/") + 1
 		if entry.IsDir() {
-			if depth >= skillScanMaxDepth {
+			if depth >= maxDepth {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if depth > skillScanMaxDepth || entry.Name() != skillFileName {
+		if depth > maxDepth || entry.Name() != skillFileName {
 			return nil
 		}
 		paths = append(paths, path)
@@ -288,9 +290,10 @@ func (s *ChatService) ListSkills() []SkillInfo {
 		workspace = defaultWorkspace()
 	}
 	roots := s.skillRootsLocked(workspace)
+	depth := s.skillMaxDepthLocked()
 	s.mu.Unlock()
 
-	scan := discoverSkills(roots)
+	scan := discoverSkills(roots, depth)
 	infos := make([]SkillInfo, 0, len(scan.Skills))
 	for _, sk := range scan.Skills {
 		infos = append(infos, SkillInfo{Name: sk.Name, Description: sk.Description})
@@ -303,4 +306,11 @@ func (s *ChatService) skillRootsLocked(workspace string) []string {
 		return s.skillRoots(workspace)
 	}
 	return defaultSkillRoots(workspace)
+}
+
+func (s *ChatService) skillMaxDepthLocked() int {
+	if s.skillsMaxDepth > 0 {
+		return s.skillsMaxDepth
+	}
+	return defaultSkillsMaxDepth
 }

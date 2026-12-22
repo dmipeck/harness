@@ -25,7 +25,7 @@ func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	writeSkill(t, filepath.Join(root, "dmipeck", "golang", "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n# API\n")
 	writeSkill(t, filepath.Join(root, "mattpocock", "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 2 {
 		t.Fatalf("Skills = %#v, want 2", scan.Skills)
 	}
@@ -45,9 +45,40 @@ func TestDiscoverSkillsRespectsDepthLimit(t *testing.T) {
 	writeSkill(t, filepath.Join(root, "a", "b", "c"), "---\nname: at-four\ndescription: Included\n---\n")
 	writeSkill(t, filepath.Join(root, "a", "b", "c", "d"), "---\nname: at-five\ndescription: Excluded\n---\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 1 || scan.Skills[0].Name != "at-four" {
 		t.Fatalf("Skills = %#v, want only at-four", scan.Skills)
+	}
+}
+
+func TestDiscoverSkillsRespectsConfiguredDepth(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "---\nname: at-one\ndescription: One\n---\n")
+	writeSkill(t, filepath.Join(root, "a"), "---\nname: at-two\ndescription: Two\n---\n")
+	writeSkill(t, filepath.Join(root, "a", "b"), "---\nname: at-three\ndescription: Three\n---\n")
+
+	cases := []struct {
+		depth int
+		want  []string
+	}{
+		{depth: 1, want: []string{"at-one"}},
+		{depth: 2, want: []string{"at-one", "at-two"}},
+		{depth: 3, want: []string{"at-one", "at-three", "at-two"}},
+	}
+	for _, tc := range cases {
+		scan := discoverSkills([]string{root}, tc.depth)
+		var names []string
+		for _, sk := range scan.Skills {
+			names = append(names, sk.Name)
+		}
+		if len(names) != len(tc.want) {
+			t.Fatalf("depth %d: names = %v, want %v", tc.depth, names, tc.want)
+		}
+		for i := range tc.want {
+			if names[i] != tc.want[i] {
+				t.Fatalf("depth %d: names = %v, want %v", tc.depth, names, tc.want)
+			}
+		}
 	}
 }
 
@@ -64,7 +95,7 @@ func TestDiscoverSkillsPrecedenceAndDeterministicTiebreak(t *testing.T) {
 		filepath.Join(workspace, ".agents", "skills"),
 		config,
 		shared,
-	})
+	}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 1 {
 		t.Fatalf("Skills = %#v, want 1", scan.Skills)
 	}
@@ -75,7 +106,7 @@ func TestDiscoverSkillsPrecedenceAndDeterministicTiebreak(t *testing.T) {
 		t.Fatalf("Warnings = %#v, want 3 shadowed entries", scan.Warnings)
 	}
 
-	onlyShared := discoverSkills([]string{shared})
+	onlyShared := discoverSkills([]string{shared}, defaultSkillsMaxDepth)
 	if len(onlyShared.Skills) != 1 || onlyShared.Skills[0].Description != "shared-a" {
 		t.Fatalf("shared-only Skills = %#v, want path-order winner shared-a", onlyShared.Skills)
 	}
@@ -89,7 +120,7 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	writeSkill(t, filepath.Join(root, "odd-name"), "---\nname: Odd\ndescription: Cosmetic issue\n---\n")
 	writeSkill(t, filepath.Join(root, "plain"), "# No frontmatter\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	names := map[string]bool{}
 	for _, sk := range scan.Skills {
 		names[sk.Name] = true
@@ -99,6 +130,22 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	}
 	if len(scan.Warnings) != 5 {
 		t.Fatalf("Warnings = %#v, want 5 diagnostics", scan.Warnings)
+	}
+}
+
+func TestListSkillsUsesConfiguredMaxDepth(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "---\nname: at-one\ndescription: One\n---\n")
+	writeSkill(t, filepath.Join(root, "a"), "---\nname: at-two\ndescription: Two\n---\n")
+	writeSkill(t, filepath.Join(root, "a", "b"), "---\nname: at-three\ndescription: Three\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.skillsMaxDepth = 2
+
+	got := svc.ListSkills()
+	if len(got) != 2 || got[0].Name != "at-one" || got[1].Name != "at-two" {
+		t.Fatalf("ListSkills = %#v, want at-one and at-two", got)
 	}
 }
 
