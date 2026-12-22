@@ -86,6 +86,7 @@ const workspace = ref('')
 const skills = ref<SkillInfo[]>([])
 const skillPickerDismissed = ref(false)
 const focusedSkillIndex = ref(0)
+const skillPickerList = ref<HTMLElement | null>(null)
 const cursorPosition = ref(0)
 const questionInput = ref<ComponentPublicInstance | null>(null)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
@@ -136,6 +137,21 @@ watch(skillPickerDismissed, (dismissed, wasDismissed) => {
   if (wasDismissed && !dismissed && skillToken.value !== null) {
     void refreshSkills()
   }
+})
+
+// The picker list is taller than its scroll box, so move the box with the focused option.
+watch([skillPickerOpen, focusedSkillIndex, matchingSkills], () => {
+  if (!skillPickerOpen.value) {
+    return
+  }
+  void nextTick(() => {
+    const list = skillPickerList.value
+    if (!list) {
+      return
+    }
+    const options = list.querySelectorAll<HTMLElement>('[data-skill-option]')
+    options[focusedSkillIndex.value]?.scrollIntoView({ block: 'nearest' })
+  })
 })
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
 const nextTurnBySession: Record<string, number> = {}
@@ -974,6 +990,7 @@ function onComposerKeydown(event: KeyboardEvent) {
           <ul
             v-if="skillPickerOpen"
             id="skill-picker"
+            ref="skillPickerList"
             class="absolute bottom-full left-0 mb-2 max-h-64 w-full overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md"
             role="listbox"
             aria-label="Skills"

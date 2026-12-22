@@ -324,6 +324,36 @@ describe('Chat composer Enter / Ctrl+Enter', () => {
     expect(selected()).toBe('golang-api')
   }, 15_000)
 
+  it('scrolls the focused Skill option into view when moving with Up/Down', async () => {
+    const calls: Array<{ name: string | null, arg: unknown }> = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element, arg?: unknown) {
+      calls.push({ name: this.getAttribute('data-skill-option'), arg })
+    } as typeof Element.prototype.scrollIntoView
+
+    try {
+      const app = await mountApp()
+      const question = app.find('#question')
+
+      await question.setValue('/')
+      await flushPromises()
+
+      await question.trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+      expect(calls.at(-1)).toEqual({ name: 'golang-api', arg: { block: 'nearest' } })
+
+      await question.trigger('keydown', { key: 'ArrowUp' })
+      await flushPromises()
+      expect(calls.at(-1)).toEqual({ name: 'code-review', arg: { block: 'nearest' } })
+
+      await question.trigger('keydown', { key: 'ArrowUp' })
+      await flushPromises()
+      expect(calls.at(-1)).toEqual({ name: 'review', arg: { block: 'nearest' } })
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+  }, 15_000)
+
   it('moves picker focus with arrow keys and Enter accepts instead of sending', async () => {
     const app = await mountApp()
     const question = app.find('#question')
