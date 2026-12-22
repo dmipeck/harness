@@ -24,10 +24,16 @@ type SkillInfo struct {
 }
 
 type skill struct {
-	Name        string
-	Description string
-	Dir         string
-	Body        string
+	Name                   string
+	Description            string
+	Dir                    string
+	Body                   string
+	DisableModelInvocation bool
+}
+
+// modelInvocable reports whether the Skill catalog and skill Tool may use this Skill.
+func (sk skill) modelInvocable() bool {
+	return !sk.DisableModelInvocation
 }
 
 type skillScan struct {
@@ -125,8 +131,9 @@ func loadSkillFile(path string) (skill, []string, bool) {
 		return skill{}, []string{fmt.Sprintf("Skill %s: missing frontmatter", path)}, false
 	}
 	var front struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
+		Name                   string `yaml:"name"`
+		Description            string `yaml:"description"`
+		DisableModelInvocation bool   `yaml:"disable-model-invocation"`
 	}
 	if err := yaml.Unmarshal([]byte(meta), &front); err != nil {
 		return skill{}, []string{fmt.Sprintf("Skill %s: invalid frontmatter: %v", path, err)}, false
@@ -145,10 +152,11 @@ func loadSkillFile(path string) (skill, []string, bool) {
 		return skill{}, append(warnings, fmt.Sprintf("Skill %s: missing description", path)), false
 	}
 	return skill{
-		Name:        name,
-		Description: description,
-		Dir:         dir,
-		Body:        strings.TrimSpace(body),
+		Name:                   name,
+		Description:            description,
+		Dir:                    dir,
+		Body:                   strings.TrimSpace(body),
+		DisableModelInvocation: front.DisableModelInvocation,
 	}, warnings, true
 }
 

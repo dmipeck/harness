@@ -133,6 +133,42 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	}
 }
 
+func TestDiscoverSkillsParsesDisableModelInvocation(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "manual-only"), "---\nname: manual-only\ndescription: User invoked only\ndisable-model-invocation: true\n---\nBody\n")
+	writeSkill(t, filepath.Join(root, "automatic"), "---\nname: automatic\ndescription: Available to the model\n---\nBody\n")
+
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
+	byName := scan.byName()
+	manual, ok := byName["manual-only"]
+	if !ok {
+		t.Fatalf("manual-only missing from %#v", scan.Skills)
+	}
+	if !manual.DisableModelInvocation || manual.modelInvocable() {
+		t.Fatalf("manual-only DisableModelInvocation = %v, modelInvocable = %v; want disabled", manual.DisableModelInvocation, manual.modelInvocable())
+	}
+	automatic, ok := byName["automatic"]
+	if !ok {
+		t.Fatalf("automatic missing from %#v", scan.Skills)
+	}
+	if automatic.DisableModelInvocation || !automatic.modelInvocable() {
+		t.Fatalf("automatic DisableModelInvocation = %v, modelInvocable = %v; want enabled", automatic.DisableModelInvocation, automatic.modelInvocable())
+	}
+}
+
+func TestListSkillsIncludesModelDisabledSkills(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "manual-only"), "---\nname: manual-only\ndescription: User invoked only\ndisable-model-invocation: true\n---\nBody\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+
+	got := svc.ListSkills()
+	if len(got) != 1 || got[0].Name != "manual-only" {
+		t.Fatalf("ListSkills = %#v, want model-disabled Skill still listed", got)
+	}
+}
+
 func TestListSkillsUsesConfiguredMaxDepth(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "---\nname: at-one\ndescription: One\n---\n")
