@@ -329,7 +329,7 @@ func skillResult(name string, skills map[string]skill, live bool) string {
 	if !ok {
 		return fmt.Sprintf("Error: Skill %q is unavailable.", name)
 	}
-	if !fresh.modelInvocable() {
+	if live && !fresh.modelInvocable() {
 		return fmt.Sprintf("Error: Skill %q cannot be invoked by the model.", name)
 	}
 	return fresh.inlineBlock()
