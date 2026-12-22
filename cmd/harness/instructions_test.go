@@ -267,6 +267,35 @@ func TestOpenAIRequestCarriesInstructionSystemMessage(t *testing.T) {
 	}
 }
 
+func TestAskUsesDefaultWorkspaceForInstructionTiers(t *testing.T) {
+	home := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AGENTS_DEPTH", "")
+	t.Chdir(workspace)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentsPath := filepath.Join(cwd, "AGENTS.md")
+	writeInstructionFile(t, agentsPath, "Default workspace rules.")
+
+	stream := &fakeModelStream{chunks: []string{"ok"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return nil }
+	if err := svc.Ask("hello"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if len(stream.requests[0]) == 0 || stream.requests[0][0].Role != "system" {
+		t.Fatalf("provider messages = %#v, want leading system instruction tier", stream.requests[0])
+	}
+	want := "## " + agentsPath + "\n\nDefault workspace rules."
+	if got := stream.requests[0][0].Content; got != want {
+		t.Fatalf("system message = %q, want %q", got, want)
+	}
+}
+
 func TestAskIncludesWorkspaceAgentsAsSystemMessage(t *testing.T) {
 	_, workspace := isolatedInstructionEnv(t)
 	agentsPath := filepath.Join(workspace, "AGENTS.md")

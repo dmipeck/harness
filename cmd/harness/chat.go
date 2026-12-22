@@ -45,12 +45,8 @@ type toolCall struct {
 	Skill   string
 }
 
-type toolRequest struct {
-	ID      string
-	Name    string
-	Command string
-	Skill   string
-}
+// toolRequest is the model stream's decoded Tool request; it shares the Tool call field set.
+type toolRequest = toolCall
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
 type modelTurn struct {
@@ -213,7 +209,6 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
-	promptWorkspace := s.workspace
 	workspace := s.workspace
 	if workspace == "" {
 		workspace = defaultWorkspace()
@@ -235,7 +230,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	if alreadyCanceled {
 		cancel()
 	}
-	if system := s.systemPrompt(promptWorkspace, scan.Skills); system != "" {
+	if system := s.systemPrompt(workspace, scan.Skills); system != "" {
 		messages = append([]chatMessage{{Role: "system", Content: system}}, messages...)
 	}
 

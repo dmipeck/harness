@@ -47,21 +47,28 @@ type SkillToken = {
   query: string
 }
 
+function isSkillNameChar(char: string): boolean {
+  return /^[a-z0-9-]$/.test(char)
+}
+
 function skillTokenAt(text: string, cursor: number): SkillToken | null {
   const pos = Math.max(0, Math.min(cursor, text.length))
   let start = pos
   while (start > 0 && !/\s/.test(text[start - 1] ?? '')) {
     start--
   }
-  let end = pos
-  while (end < text.length && !/\s/.test(text[end] ?? '')) {
-    end++
-  }
-  const token = text.slice(start, end)
-  if (!token.startsWith('/')) {
+  if (text[start] !== '/') {
     return null
   }
-  return { start, end, query: token.slice(1) }
+  let end = start + 1
+  while (end < text.length && isSkillNameChar(text[end] ?? '')) {
+    end++
+  }
+  const next = text[start + 1] ?? ''
+  if (next !== '' && !/\s/.test(next) && !isSkillNameChar(next)) {
+    return null
+  }
+  return { start, end, query: text.slice(start + 1, end) }
 }
 
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
@@ -106,11 +113,14 @@ const skillTokenKey = computed(() => {
   return token ? `${token.start}:${token.query}` : null
 })
 
-function syncCursorPosition(event?: Event) {
-  const target = event?.target
+function syncCursorFromElement(target: EventTarget | null | undefined) {
   if (target instanceof HTMLTextAreaElement) {
     cursorPosition.value = target.selectionStart ?? target.value.length
   }
+}
+
+function syncCursorPosition(event?: Event) {
+  syncCursorFromElement(event?.target)
 }
 
 watch(skillTokenKey, (key, previous) => {
@@ -632,18 +642,17 @@ function submitForm() {
 }
 
 function acceptSkill(skill: SkillInfo) {
-  const target = questionInput.value?.$el
-  if (target instanceof HTMLTextAreaElement) {
-    cursorPosition.value = target.selectionStart ?? target.value.length
-  }
+  syncCursorFromElement(questionInput.value?.$el as EventTarget | null | undefined)
   const token = skillToken.value
   if (!token) {
     return
   }
-  const insertion = `/${skill.name} `
   const value = question.value
   const before = value.slice(0, token.start)
   let after = value.slice(token.end)
+  const insertion = after === '' || /^\s/.test(after)
+    ? `/${skill.name} `
+    : `/${skill.name}`
   if (after.startsWith(' ')) {
     after = after.slice(1)
   }
@@ -674,9 +683,7 @@ function onComposerKeydown(event: KeyboardEvent) {
   if (event.isComposing) {
     return
   }
-  if (event.target instanceof HTMLTextAreaElement) {
-    cursorPosition.value = event.target.selectionStart ?? event.target.value.length
-  }
+  syncCursorFromElement(event.target)
   const token = skillToken.value
   if (token !== null) {
     if (skillPickerOpen.value && event.key === 'ArrowDown') {
@@ -689,7 +696,7 @@ function onComposerKeydown(event: KeyboardEvent) {
       moveSkillFocus(-1)
       return
     }
-    if (event.key === 'Escape') {
+    if (skillPickerOpen.value && event.key === 'Escape') {
       event.preventDefault()
       skillPickerDismissed.value = true
       return

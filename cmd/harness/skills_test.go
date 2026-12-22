@@ -98,6 +98,22 @@ func TestDefaultSkillRootsPrecedenceAcrossWorkspaceConfigAndShared(t *testing.T)
 	}
 }
 
+func TestDiscoverSkillsSkipsGitAndNodeModulesDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, ".git", "hooks"), "---\nname: git-skill\ndescription: Hidden in .git\n---\n")
+	writeSkill(t, filepath.Join(root, "node_modules", "pkg"), "---\nname: review\ndescription: Vendored copy\n---\n")
+	writeSkill(t, filepath.Join(root, "real", "node_modules", "pkg"), "---\nname: nested-vendored\ndescription: Nested vendored copy\n---\n")
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Workspace copy\n---\n")
+
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
+	if len(scan.Skills) != 1 || scan.Skills[0].Name != "review" || scan.Skills[0].Description != "Workspace copy" {
+		t.Fatalf("Skills = %#v, want only the real Workspace review Skill", scan.Skills)
+	}
+	if len(scan.Warnings) != 0 {
+		t.Fatalf("Warnings = %#v, want none from skipped directories", scan.Warnings)
+	}
+}
+
 func TestDiscoverSkillsRespectsDepthLimit(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, filepath.Join(root, "a", "b", "c"), "---\nname: at-four\ndescription: Included\n---\n")

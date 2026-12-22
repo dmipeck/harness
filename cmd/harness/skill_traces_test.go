@@ -165,6 +165,33 @@ func TestSkillTraceReplayReadsCurrentSkillFile(t *testing.T) {
 	}
 }
 
+func TestSkillTraceReplayReadsCurrentSkillEvenWhenModelDisabled(t *testing.T) {
+	store := t.TempDir()
+	_, workspace := isolatedInstructionEnv(t)
+	root := t.TempDir()
+	reviewDir := filepath.Join(root, "review")
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nOld body.")
+	persistSkillActivation(t, store, workspace, root)
+
+	writeSkill(t, reviewDir, "---\nname: review\ndescription: Review changes\ndisable-model-invocation: true\n---\n# Review\nEdited body.")
+
+	later := &fakeModelStream{chunks: []string{"second answer"}}
+	reopened := newChatService(later, nil)
+	reopened.skillRoots = func(string) []string { return []string{root} }
+	reopened.useSessionStore(store, workspace)
+	if err := reopened.Ask("follow up"); err != nil {
+		t.Fatalf("Ask after resume: %v", err)
+	}
+	messages := stripSystemMessage(later.requests[0])
+	if len(messages) != 5 {
+		t.Fatalf("provider messages = %#v, want 5", messages)
+	}
+	result := messages[2]
+	if !strings.Contains(result.Content, "# Review\nEdited body.") || strings.Contains(result.Content, "cannot be invoked") {
+		t.Fatalf("replayed skill result = %q, want current body despite model-invocation flag", result.Content)
+	}
+}
+
 func TestSkillTraceReplayMissingOrInvalidFileReturnsUnavailablePairedResult(t *testing.T) {
 	cases := []struct {
 		name   string

@@ -360,13 +360,9 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 			continue
 		}
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
-		for _, trace := range turn.Traces {
-			kind := trace.Kind
-			if kind == "" {
-				kind = traceKindShell
-			}
+		for _, trace := range normalizeLegacyTraces(turn.Traces) {
 			traces = append(traces, SessionTraceView{
-				Kind:     kind,
+				Kind:     trace.Kind,
 				Skill:    trace.Skill,
 				Command:  trace.Command,
 				Approved: trace.Approved,
@@ -379,6 +375,21 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 			Answer:   turn.Answer,
 			Traces:   traces,
 		})
+	}
+	return out
+}
+
+// normalizeLegacyTraces tags pre-kind shell trace records without mutating the source.
+func normalizeLegacyTraces(traces []toolTrace) []toolTrace {
+	if len(traces) == 0 {
+		return traces
+	}
+	out := make([]toolTrace, len(traces))
+	copy(out, traces)
+	for i := range out {
+		if out[i].Kind == "" {
+			out[i].Kind = traceKindShell
+		}
 	}
 	return out
 }
@@ -541,12 +552,7 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 			if len(skills) == 0 && rec.Skill != "" {
 				skills = []string{rec.Skill}
 			}
-			traces := append([]toolTrace(nil), rec.Traces...)
-			for i := range traces {
-				if traces[i].Kind == "" {
-					traces[i].Kind = traceKindShell
-				}
-			}
+			traces := normalizeLegacyTraces(rec.Traces)
 			entry.Turns = append(entry.Turns, chatTurn{
 				Question: rec.Question,
 				Skills:   skills,
