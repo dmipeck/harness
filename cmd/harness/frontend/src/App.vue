@@ -4,7 +4,7 @@ import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { eventChunkText, eventErrorText, eventSessionId, eventSkillName } from '@/lib/chatEvents'
+import { eventChunkText, eventErrorText, eventReasoningChunk, eventSessionId, eventSkillName } from '@/lib/chatEvents'
 import { createSessionApi, type SkillInfo } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
@@ -20,6 +20,7 @@ type TurnTrace = ShellTrace | SkillTraceView
 type Turn = {
   question: string
   answer: string
+  reasoningBlocks: string[]
   pendingCommand: string
   traces: TurnTrace[]
 }
@@ -356,6 +357,7 @@ function appendShellChunk(turn: Turn, command: string, chunk: string) {
 }
 
 let stopChunk: (() => void) | undefined
+let stopReasoningChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
 let stopShellRequest: (() => void) | undefined
 let stopShellChunk: (() => void) | undefined
@@ -375,6 +377,22 @@ onMounted(() => {
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.answer += chunk
+    }
+  })
+  stopReasoningChunk = Events.On('chat:reasoning-chunk', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
+    if (!acceptingAnswer.value) {
+      return
+    }
+    const payload = eventReasoningChunk(event.data)
+    const current = turns.value[turns.value.length - 1]
+    if (current && payload) {
+      const blocks = [...current.reasoningBlocks]
+      blocks[payload.step] = (blocks[payload.step] ?? '') + payload.chunk
+      current.reasoningBlocks = blocks
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
@@ -465,6 +483,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopChunk?.()
+  stopReasoningChunk?.()
   stopError?.()
   stopShellRequest?.()
   stopShellChunk?.()
@@ -482,7 +501,7 @@ function removeQueued(index: number) {
 async function askQuestions(questions: string[], fromQueue = false) {
   const sessionId = activeSessionId.value
   const text = questions.join('\n')
-  turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
+  turns.value.push({ question: text, answer: '', reasoningBlocks: [], pendingCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
@@ -804,6 +823,21 @@ function onComposerKeydown(event: KeyboardEvent) {
         >
           {{ turn.question }}
         </p>
+        <template
+          v-for="(reasoning, reasoningIndex) in turn.reasoningBlocks"
+          :key="reasoningIndex"
+        >
+          <details
+            v-if="reasoning !== ''"
+            class="rounded-md border border-border px-3 py-2"
+            data-chat-reasoning
+          >
+            <summary class="cursor-pointer text-sm">
+              Reasoning
+            </summary>
+            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ reasoning }}</pre>
+          </details>
+        </template>
         <template
           v-for="(trace, traceIndex) in turn.traces"
           :key="traceIndex"

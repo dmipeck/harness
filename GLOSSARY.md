@@ -37,5 +37,9 @@ _Avoid_: tool call, shell result, command log
 One question and its answer in a Session, including any Tool traces from that answer.
 _Avoid_: message, request
 
+**Reasoning**:
+The model's thinking content streamed beside an answer or Tool request. Harness displays it in collapsed blocks and passes it back to the provider on later requests.
+_Avoid_: chain of thought, thinking trace, thought
+
 **Workspace**:
 The host directory that is the Tool's working directory and the project root ceiling for Skill discovery and AGENTS.md.

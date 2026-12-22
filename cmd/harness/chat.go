@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	eventAnswerChunk   = "chat:answer-chunk"
-	eventAnswerDone    = "chat:answer-done"
-	eventProviderError = "chat:provider-error"
-	eventShellRequest  = "chat:shell-request"
-	eventShellChunk    = "chat:shell-chunk"
-	eventShellResult   = "chat:shell-result"
-	eventSkillTrace    = "chat:skill-trace"
+	eventAnswerChunk    = "chat:answer-chunk"
+	eventReasoningChunk = "chat:reasoning-chunk"
+	eventAnswerDone     = "chat:answer-done"
+	eventProviderError  = "chat:provider-error"
+	eventShellRequest   = "chat:shell-request"
+	eventShellChunk     = "chat:shell-chunk"
+	eventShellResult    = "chat:shell-result"
+	eventSkillTrace     = "chat:skill-trace"
 
 	shellToolName  = "shell"
 	skillToolName  = "skill"
@@ -33,10 +34,11 @@ var (
 
 // chatMessage is one provider message built from this window's transcript.
 type chatMessage struct {
-	Role       string
-	Content    string
-	ToolCallID string
-	ToolCalls  []toolCall
+	Role             string
+	Content          string
+	ReasoningContent string
+	ToolCallID       string
+	ToolCalls        []toolCall
 }
 
 type toolCall struct {
@@ -51,12 +53,20 @@ type toolRequest = toolCall
 
 // modelTurn is the outcome of one provider stream: a final answer, or a Tool request.
 type modelTurn struct {
-	Tool *toolRequest
+	ReasoningContent string
+	Tool             *toolRequest
 }
 
 // answerChunkEvent is one streamed answer fragment for a Session.
 type answerChunkEvent struct {
 	SessionID string `json:"sessionId"`
+	Chunk     string `json:"chunk"`
+}
+
+// reasoningChunkEvent is one streamed reasoning fragment for a Session and Turn step.
+type reasoningChunkEvent struct {
+	SessionID string `json:"sessionId"`
+	Step      int    `json:"step"`
 	Chunk     string `json:"chunk"`
 }
 
@@ -107,25 +117,27 @@ const (
 
 // modelStream is the provider boundary the chat handler reads answer text from.
 type modelStream interface {
-	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error)
+	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error)
 }
 
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
-	Question string
-	Skills   []string
-	Answer   string
-	Traces   []toolTrace
+	Question  string
+	Skills    []string
+	Answer    string
+	Reasoning string
+	Traces    []toolTrace
 }
 
 // toolTrace is one shell or skill Tool request kept with a finished turn.
 type toolTrace struct {
-	Kind     string `json:"kind,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Command  string `json:"command,omitempty"`
-	Approved bool   `json:"approved,omitempty"`
-	Output   string `json:"output,omitempty"`
-	Skill    string `json:"skill,omitempty"`
+	Kind             string `json:"kind,omitempty"`
+	ID               string `json:"id,omitempty"`
+	Command          string `json:"command,omitempty"`
+	Approved         bool   `json:"approved,omitempty"`
+	Output           string `json:"output,omitempty"`
+	Skill            string `json:"skill,omitempty"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // ChatService is the Wails-bound chat service. Tests construct it with a fake model stream.
@@ -242,8 +254,10 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 
 	var answer strings.Builder
+	var answerReasoning string
 	var traces []toolTrace
 	var err error
+	step := 0
 	for {
 		var outcome modelTurn
 		outcome, err = s.stream.Stream(ctx, messages, func(chunk string) error {
@@ -255,6 +269,9 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			}
 			s.mu.Unlock()
 			s.emit(eventAnswerChunk, answerChunkEvent{SessionID: sessionID, Chunk: chunk})
+			return nil
+		}, func(chunk string) error {
+			s.emit(eventReasoningChunk, reasoningChunkEvent{SessionID: sessionID, Step: step, Chunk: chunk})
 			return nil
 		})
 		if err != nil {
@@ -268,6 +285,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			break
 		}
 		if outcome.Tool == nil {
+			answerReasoning = outcome.ReasoningContent
 			break
 		}
 		if outcome.Tool.Name == skillToolName {
@@ -299,15 +317,17 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		if !continued {
 			break
 		}
+		trace.ReasoningContent = outcome.ReasoningContent
 		traces = append(traces, trace)
 		messages = append(messages,
-			chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+			chatMessage{Role: "assistant", ReasoningContent: outcome.ReasoningContent, ToolCalls: []toolCall{{
 				ID:      trace.ID,
 				Name:    shellToolName,
 				Command: trace.Command,
 			}}},
 			chatMessage{Role: "tool", Content: trace.Output, ToolCallID: trace.ID},
 		)
+		step++
 	}
 
 	s.mu.Lock()
@@ -328,6 +348,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 				}
 			} else {
 				live.Transcript[index].Answer = answer.String()
+				live.Transcript[index].Reasoning = answerReasoning
 				live.Transcript[index].Traces = traces
 				if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
 					err = persistErr
@@ -338,6 +359,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		} else if index < len(live.Transcript) {
 			// Drop partial text so unfinished Turns are not treated as finished.
 			live.Transcript[index].Answer = ""
+			live.Transcript[index].Reasoning = ""
 			live.Transcript[index].Traces = nil
 		}
 	}
@@ -567,7 +589,7 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 				callID = "call_shell"
 			}
 			messages = append(messages,
-				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+				chatMessage{Role: "assistant", ReasoningContent: trace.ReasoningContent, ToolCalls: []toolCall{{
 					ID:      callID,
 					Name:    shellToolName,
 					Command: trace.Command,
@@ -575,7 +597,7 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 				chatMessage{Role: "tool", Content: trace.Output, ToolCallID: callID},
 			)
 		}
-		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer})
+		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer, ReasoningContent: turn.Reasoning})
 	}
 	return messages
 }

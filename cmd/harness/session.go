@@ -26,19 +26,21 @@ type SessionInfo struct {
 
 // SessionTurnView is one finished Turn shown after switch or resume.
 type SessionTurnView struct {
-	Question string             `json:"question"`
-	Skills   []string           `json:"skills,omitempty"`
-	Answer   string             `json:"answer"`
-	Traces   []SessionTraceView `json:"traces"`
+	Question  string             `json:"question"`
+	Skills    []string           `json:"skills,omitempty"`
+	Answer    string             `json:"answer"`
+	Reasoning string             `json:"reasoning,omitempty"`
+	Traces    []SessionTraceView `json:"traces"`
 }
 
 // SessionTraceView is one Tool trace on a finished Turn.
 type SessionTraceView struct {
-	Kind     string `json:"kind"`
-	Skill    string `json:"skill,omitempty"`
-	Command  string `json:"command,omitempty"`
-	Approved bool   `json:"approved,omitempty"`
-	Output   string `json:"output,omitempty"`
+	Kind             string `json:"kind"`
+	Skill            string `json:"skill,omitempty"`
+	Command          string `json:"command,omitempty"`
+	Approved         bool   `json:"approved,omitempty"`
+	Output           string `json:"output,omitempty"`
+	ReasoningContent string `json:"reasoningContent,omitempty"`
 }
 
 type sessionRecord struct {
@@ -51,6 +53,7 @@ type sessionRecord struct {
 	Skills    []string    `json:"skills,omitempty"`
 	Skill     string      `json:"skill,omitempty"`
 	Answer    string      `json:"answer,omitempty"`
+	Reasoning string      `json:"reasoning,omitempty"`
 	Traces    []toolTrace `json:"traces,omitempty"`
 }
 
@@ -362,18 +365,20 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
 		for _, trace := range normalizeLegacyTraces(turn.Traces) {
 			traces = append(traces, SessionTraceView{
-				Kind:     trace.Kind,
-				Skill:    trace.Skill,
-				Command:  trace.Command,
-				Approved: trace.Approved,
-				Output:   trace.Output,
+				Kind:             trace.Kind,
+				Skill:            trace.Skill,
+				Command:          trace.Command,
+				Approved:         trace.Approved,
+				Output:           trace.Output,
+				ReasoningContent: trace.ReasoningContent,
 			})
 		}
 		out = append(out, SessionTurnView{
-			Question: turn.Question,
-			Skills:   append([]string(nil), turn.Skills...),
-			Answer:   turn.Answer,
-			Traces:   traces,
+			Question:  turn.Question,
+			Skills:    append([]string(nil), turn.Skills...),
+			Answer:    turn.Answer,
+			Reasoning: turn.Reasoning,
+			Traces:    traces,
 		})
 	}
 	return out
@@ -445,12 +450,13 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		}
 	}
 	return enc.Encode(sessionRecord{
-		V:        sessionRecordVersion,
-		Kind:     "turn",
-		Question: turn.Question,
-		Skills:   turn.Skills,
-		Answer:   turn.Answer,
-		Traces:   turn.Traces,
+		V:         sessionRecordVersion,
+		Kind:      "turn",
+		Question:  turn.Question,
+		Skills:    turn.Skills,
+		Answer:    turn.Answer,
+		Reasoning: turn.Reasoning,
+		Traces:    turn.Traces,
 	})
 }
 
@@ -554,10 +560,11 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 			}
 			traces := normalizeLegacyTraces(rec.Traces)
 			entry.Turns = append(entry.Turns, chatTurn{
-				Question: rec.Question,
-				Skills:   skills,
-				Answer:   rec.Answer,
-				Traces:   traces,
+				Question:  rec.Question,
+				Skills:    skills,
+				Answer:    rec.Answer,
+				Reasoning: rec.Reasoning,
+				Traces:    traces,
 			})
 		}
 	}
