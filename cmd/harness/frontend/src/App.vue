@@ -13,14 +13,26 @@ import {
   type SessionTurnView,
 } from '@/lib/sessions'
 
-type ShellTrace = SessionTraceView
+type ShellTrace = SessionTraceView & { running?: boolean }
 
 type Turn = {
   question: string
   answer: string
   pendingCommand: string
-  runningCommand: string
   traces: ShellTrace[]
+}
+
+function turnHasRunningTrace(turn: Turn) {
+  return turn.traces.some((trace) => trace.running === true)
+}
+
+function findRunningTrace(turn: Turn, command?: string): ShellTrace | undefined {
+  return [...turn.traces].reverse().find((trace) => {
+    if (trace.running !== true) {
+      return false
+    }
+    return command === undefined || trace.command === command
+  })
 }
 
 const sessionApi = createSessionApi((methodName, ...args) => Call.ByName(methodName, ...args))
@@ -181,7 +193,7 @@ function waitingForAnswer(turn: Turn, index: number) {
     && index === turns.value.length - 1
     && turn.answer === ''
     && turn.pendingCommand === ''
-    && turn.runningCommand === ''
+    && !turnHasRunningTrace(turn)
 }
 
 function shellCommand(data: unknown) {
@@ -216,9 +228,41 @@ function shellResult(data: unknown): ShellTrace | null {
   return { command, approved, output }
 }
 
+const shellOutputCap = 32 * 1024
+
+function shellChunk(data: unknown): { command: string, chunk: string } | null {
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+  const value = data as Record<string, unknown>
+  const command = typeof value.Command === 'string'
+    ? value.Command
+    : typeof value.command === 'string' ? value.command : ''
+  const chunk = typeof value.Chunk === 'string'
+    ? value.Chunk
+    : typeof value.chunk === 'string' ? value.chunk : ''
+  if (command === '' || chunk === '') {
+    return null
+  }
+  return { command, chunk }
+}
+
+function appendShellChunk(turn: Turn, command: string, chunk: string) {
+  const running = findRunningTrace(turn, command)
+  if (!running) {
+    return
+  }
+  const remain = shellOutputCap - running.output.length
+  if (remain <= 0) {
+    return
+  }
+  running.output += chunk.length > remain ? chunk.slice(0, remain) : chunk
+}
+
 let stopChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
 let stopShellRequest: (() => void) | undefined
+let stopShellChunk: (() => void) | undefined
 let stopShellResult: (() => void) | undefined
 
 onMounted(() => {
@@ -263,8 +307,18 @@ onMounted(() => {
     }
     const current = turns.value[turns.value.length - 1]
     if (current) {
-      current.runningCommand = ''
       current.pendingCommand = shellCommand(event.data)
+    }
+  })
+  stopShellChunk = Events.On('chat:shell-chunk', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
+    const current = turns.value[turns.value.length - 1]
+    const payload = shellChunk(event.data)
+    if (current && payload) {
+      appendShellChunk(current, payload.command, payload.chunk)
     }
   })
   stopShellResult = Events.On('chat:shell-result', (event) => {
@@ -279,8 +333,14 @@ onMounted(() => {
     const result = shellResult(event.data)
     if (current && result) {
       current.pendingCommand = ''
-      current.runningCommand = ''
-      current.traces.push(result)
+      const running = findRunningTrace(current, result.command)
+      if (running) {
+        running.approved = result.approved
+        running.output = result.output
+        running.running = false
+      } else {
+        current.traces.push(result)
+      }
     }
   })
   void loadCurrentSession().catch((err) => {
@@ -296,6 +356,7 @@ onUnmounted(() => {
   stopChunk?.()
   stopError?.()
   stopShellRequest?.()
+  stopShellChunk?.()
   stopShellResult?.()
 })
 
@@ -309,7 +370,7 @@ function removeQueued(index: number) {
 async function askQuestions(questions: string[], fromQueue = false) {
   const sessionId = activeSessionId.value
   const text = questions.join('\n')
-  turns.value.push({ question: text, answer: '', pendingCommand: '', runningCommand: '', traces: [] })
+  turns.value.push({ question: text, answer: '', pendingCommand: '', traces: [] })
   if (!fromQueue) {
     error.value = ''
   }
@@ -338,7 +399,6 @@ async function askQuestions(questions: string[], fromQueue = false) {
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
-        current.runningCommand = ''
       }
     }
     void refreshSessions().catch(() => {
@@ -397,11 +457,11 @@ async function approveCommand() {
   if (!current || current.pendingCommand === '') {
     return
   }
-  // Leave "awaiting decision" immediately so Approve is not still actionable
-  // while the host runs the command (shell-result arrives only after it finishes).
+  // Leave "awaiting decision" immediately: show the Tool-trace collapsible as Running
+  // while the host runs (shell-result arrives only after it finishes).
   const command = current.pendingCommand
   current.pendingCommand = ''
-  current.runningCommand = command
+  current.traces.push({ command, approved: true, output: '', running: true })
   void refreshSessions().catch(() => {
     // Panel refresh is best-effort after Approve.
   })
@@ -409,8 +469,9 @@ async function approveCommand() {
     await Call.ByName('main.ChatService.Approve')
   } catch {
     // Approval is silent if the pending command is already gone.
-    if (current.runningCommand === command) {
-      current.runningCommand = ''
+    const running = findRunningTrace(current, command)
+    if (running) {
+      current.traces = current.traces.filter((trace) => trace !== running)
       current.pendingCommand = command
     }
   }
@@ -420,7 +481,6 @@ async function rejectCommand() {
   const current = turns.value[turns.value.length - 1]
   if (current) {
     current.pendingCommand = ''
-    current.runningCommand = ''
   }
   void refreshSessions().catch(() => {
     // Panel refresh is best-effort after Reject.
@@ -446,7 +506,11 @@ async function cancelAnswer() {
       const current = turns.value[turns.value.length - 1]
       if (current) {
         current.pendingCommand = ''
-        current.runningCommand = ''
+        for (const trace of current.traces) {
+          if (trace.running) {
+            trace.running = false
+          }
+        }
       }
     }
   } catch {
@@ -531,9 +595,10 @@ function submitForm() {
             v-else
             class="rounded-md border border-border px-3 py-2"
             data-chat-shell-output
+            :aria-busy="trace.running ? 'true' : undefined"
           >
             <summary class="cursor-pointer text-sm">
-              Command output
+              {{ trace.running ? 'Running' : 'Command output' }}
             </summary>
             <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ trace.output }}</pre>
           </details>
@@ -563,21 +628,6 @@ function submitForm() {
               Reject
             </Button>
           </div>
-        </div>
-        <div
-          v-else-if="turn.runningCommand"
-          class="space-y-2 rounded-md border border-border px-3 py-2"
-          data-chat-shell-running
-          role="status"
-          aria-busy="true"
-          aria-label="Running approved command"
-        >
-          <p class="whitespace-pre-wrap font-mono text-sm">
-            {{ turn.runningCommand }}
-          </p>
-          <p class="text-sm text-muted-foreground">
-            Running
-          </p>
         </div>
         <div
           v-if="waitingForAnswer(turn, index)"
@@ -656,6 +706,7 @@ function submitForm() {
           v-if="streaming"
           type="button"
           variant="outline"
+          data-chat-cancel
           @click="cancelAnswer"
         >
           Cancel

@@ -90,7 +90,7 @@ func TestIndexServesShellApprovalControls(t *testing.T) {
 		t.Fatalf("bundle %s status = %d, want %d", match[1], jsRec.Code, http.StatusOK)
 	}
 	bundle := jsRec.Body.String()
-	for _, want := range []string{"Approve", "Reject", "chat:shell-request", "chat:shell-result"} {
+	for _, want := range []string{"Approve", "Reject", "chat:shell-request", "chat:shell-chunk", "chat:shell-result"} {
 		if !strings.Contains(bundle, want) {
 			t.Errorf("frontend bundle missing shell approval text %q", want)
 		}

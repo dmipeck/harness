@@ -46,7 +46,7 @@ const sessionInfo = {
   pendingCommand: '',
 }
 
-describe('Approve command feedback', () => {
+describe('Approve Tool-trace collapsible', () => {
   let wrapper: VueWrapper | undefined
   let releaseAsk: ((value?: unknown) => void) | undefined
   let askStarted: Promise<void>
@@ -94,21 +94,10 @@ describe('Approve command feedback', () => {
     return wrapper
   }
 
-  /**
-   * User symptom: after Approve on the first command-permissions prompt,
-   * Harness shows no indication the command was accepted or that it ran.
-   *
-   * The loop is red when, after Approve resolves and before shell-result,
-   * the transcript still looks like an undecided permission prompt (Approve
-   * still actionable) and there is no running/accepted indicator.
-   */
-  it('shows accepted/running feedback after Approve before shell-result', async () => {
-    const app = await mountApp()
-
+  async function approvePendingCommand(app: VueWrapper) {
     const question = app.find('#question')
     expect(question.exists()).toBe(true)
     await question.setValue('q')
-    // SessionPanel also has a form; submit the chat composer only.
     const forms = app.findAll('form')
     const chatForm = forms.find((form) => form.find('#question').exists())
     expect(chatForm).toBeTruthy()
@@ -123,17 +112,151 @@ describe('Approve command feedback', () => {
     await flushPromises()
 
     expect(app.find('[data-chat-shell-request]').exists()).toBe(true)
-    expect(app.find('[data-chat-approve]').exists()).toBe(true)
-
     await app.find('[data-chat-approve]').trigger('click')
     await flushPromises()
+  }
+
+  it('shows Tool-trace collapsible with Running after Approve before shell-result', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
 
     expect(app.find('[data-chat-approve]').exists()).toBe(false)
     expect(app.find('[data-chat-shell-request]').exists()).toBe(false)
-    expect(app.find('[data-chat-shell-running]').exists()).toBe(true)
-    expect(app.find('[data-chat-shell-running]').text()).toContain('ls')
-    expect(app.find('[data-chat-shell-running]').text()).toContain('Running')
+    expect(app.find('[data-chat-shell-running]').exists()).toBe(false)
+    expect(app.find('[data-chat-shell-trace]').exists()).toBe(true)
+    const output = app.find('[data-chat-shell-output]')
+    expect(output.exists()).toBe(true)
+    expect((output.element as HTMLDetailsElement).open).toBe(false)
+    expect(output.find('summary').text()).toBe('Running')
+    expect(app.find('[data-chat-shell-trace]').text()).toContain('ls')
   }, 15_000)
 
-})
+  it('finishes the same collapsible as Command output on shell-result', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
 
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'a.txt',
+    })
+    await flushPromises()
+
+    expect(app.findAll('[data-chat-shell-trace]')).toHaveLength(1)
+    const output = app.find('[data-chat-shell-output]')
+    expect(output.find('summary').text()).toBe('Command output')
+    expect(output.find('pre').text()).toBe('a.txt')
+  }, 15_000)
+
+  it('keeps the collapsible open after finish if the user expanded it while Running', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    const details = app.find('[data-chat-shell-output]').element as HTMLDetailsElement
+    details.open = true
+    await flushPromises()
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'a.txt',
+    })
+    await flushPromises()
+
+    expect((app.find('[data-chat-shell-output]').element as HTMLDetailsElement).open).toBe(true)
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+  }, 15_000)
+
+  it('appends shell-chunk text into the Running Tool-trace collapsible', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'partial\n',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Running')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('partial')
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'partial\nfinal\n',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('partial')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('final')
+  }, 15_000)
+
+  it('keeps streamed partials after Cancel while Running', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'before-cancel',
+    })
+    await flushPromises()
+
+    setCall('main.ChatService.CancelTurn', async () => true)
+    expect(app.find('[data-chat-cancel]').exists()).toBe(true)
+    await app.find('[data-chat-cancel]').trigger('click')
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-trace]').exists()).toBe(true)
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('before-cancel')
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+  }, 15_000)
+
+  it('stops appending shell-chunk text at the 32 KiB cap', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    const almostFull = 'a'.repeat(32 * 1024 - 3)
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: almostFull,
+    })
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'OVERFLOW',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] pre').text().length).toBe(32 * 1024)
+    expect(app.find('[data-chat-shell-output] pre').text().endsWith('OVE')).toBe(true)
+  }, 15_000)
+
+  it('settles timeout shell-result to the timeout message only', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'partial-before-timeout',
+    })
+    await flushPromises()
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'The command timed out.',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] pre').text()).toBe('The command timed out.')
+  }, 15_000)
+})

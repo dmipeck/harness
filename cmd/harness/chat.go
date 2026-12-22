@@ -13,6 +13,7 @@ const (
 	eventAnswerDone    = "chat:answer-done"
 	eventProviderError = "chat:provider-error"
 	eventShellRequest  = "chat:shell-request"
+	eventShellChunk    = "chat:shell-chunk"
 	eventShellResult   = "chat:shell-result"
 
 	shellToolName  = "shell"
@@ -72,6 +73,13 @@ type providerErrorEvent struct {
 type shellRequestEvent struct {
 	SessionID string `json:"sessionId"`
 	Command   string `json:"command"`
+}
+
+// shellChunkEvent is one fragment of host command output while an approved Tool still runs.
+type shellChunkEvent struct {
+	SessionID string `json:"sessionId"`
+	Command   string `json:"command"`
+	Chunk     string `json:"chunk"`
 }
 
 // shellResultEvent is the approved or rejected command kept in the transcript.
@@ -433,7 +441,13 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			return shellTrace{}, false, errMissingWorkspace
 		}
 		var err error
-		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout)
+		output, err = runHostShell(ctx, tool.Command, workspace, s.commandTimeout, func(chunk string) {
+			s.emit(eventShellChunk, shellChunkEvent{
+				SessionID: sessionID,
+				Command:   tool.Command,
+				Chunk:     chunk,
+			})
+		})
 		if err != nil {
 			return shellTrace{}, false, err
 		}
