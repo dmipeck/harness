@@ -3,7 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+)
+
+const (
+	agentsDepthEnv     = "AGENTS_DEPTH"
+	defaultAgentsDepth = 3
 )
 
 // systemPrompt composes one Turn's system message from the Workspace instruction
@@ -17,11 +23,38 @@ func (s *ChatService) systemPrompt(workspace string) string {
 }
 
 func loadAgentsInstructions(workspace string) string {
-	var paths []string
-	if workspace != "" {
+	home, _ := os.UserHomeDir()
+	return renderInstructionTiers(agentsTierPaths(workspace, home, agentsDepth()))
+}
+
+func agentsDepth() int {
+	raw := strings.TrimSpace(os.Getenv(agentsDepthEnv))
+	if raw == "" {
+		return defaultAgentsDepth
+	}
+	depth, err := strconv.Atoi(raw)
+	if err != nil || depth < 1 || depth > 4 {
+		return defaultAgentsDepth
+	}
+	return depth
+}
+
+func agentsTierPaths(workspace, home string, depth int) []string {
+	paths := make([]string, 0, 4)
+	if home != "" {
+		paths = append(paths, filepath.Join(home, ".agents", "AGENTS.md"))
+	}
+	if workspace == "" || depth < 2 {
+		return paths
+	}
+	paths = append(paths,
+		filepath.Join(workspace, "llms.txt"),
+		filepath.Join(workspace, ".agents", "AGENTS.md"),
+	)
+	if depth >= 3 {
 		paths = append(paths, filepath.Join(workspace, "AGENTS.md"))
 	}
-	return renderInstructionTiers(paths)
+	return paths
 }
 
 func renderInstructionTiers(paths []string) string {
