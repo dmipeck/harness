@@ -9,12 +9,13 @@ import (
 )
 
 const (
-	eventAnswerChunk   = "chat:answer-chunk"
-	eventAnswerDone    = "chat:answer-done"
-	eventProviderError = "chat:provider-error"
-	eventShellRequest  = "chat:shell-request"
-	eventShellChunk    = "chat:shell-chunk"
-	eventShellResult   = "chat:shell-result"
+	eventAnswerChunk    = "chat:answer-chunk"
+	eventReasoningChunk = "chat:reasoning-chunk"
+	eventAnswerDone     = "chat:answer-done"
+	eventProviderError  = "chat:provider-error"
+	eventShellRequest   = "chat:shell-request"
+	eventShellChunk     = "chat:shell-chunk"
+	eventShellResult    = "chat:shell-result"
 
 	shellToolName  = "shell"
 	shellRejected  = "The command was rejected."
@@ -60,6 +61,13 @@ type answerChunkEvent struct {
 	Chunk     string `json:"chunk"`
 }
 
+// reasoningChunkEvent is one streamed reasoning fragment for a Session and Turn step.
+type reasoningChunkEvent struct {
+	SessionID string `json:"sessionId"`
+	Step      int    `json:"step"`
+	Chunk     string `json:"chunk"`
+}
+
 // answerDoneEvent marks a finished answer stream for a Session.
 type answerDoneEvent struct {
 	SessionID string `json:"sessionId"`
@@ -101,7 +109,7 @@ const (
 
 // modelStream is the provider boundary the chat handler reads answer text from.
 type modelStream interface {
-	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error)
+	Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error)
 }
 
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
@@ -226,6 +234,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	var answerReasoning string
 	var traces []shellTrace
 	var err error
+	step := 0
 	for {
 		var outcome modelTurn
 		outcome, err = s.stream.Stream(ctx, messages, func(chunk string) error {
@@ -237,6 +246,9 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			}
 			s.mu.Unlock()
 			s.emit(eventAnswerChunk, answerChunkEvent{SessionID: sessionID, Chunk: chunk})
+			return nil
+		}, func(chunk string) error {
+			s.emit(eventReasoningChunk, reasoningChunkEvent{SessionID: sessionID, Step: step, Chunk: chunk})
 			return nil
 		})
 		if err != nil {
@@ -271,6 +283,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 			}}},
 			chatMessage{Role: "tool", Content: trace.Output, ToolCallID: trace.ID},
 		)
+		step++
 	}
 
 	s.mu.Lock()

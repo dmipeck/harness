@@ -988,7 +988,7 @@ type questionRoutedStream struct {
 	byQuestion map[string]modelStream
 }
 
-func (s *questionRoutedStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *questionRoutedStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	q := lastUserContent(messages)
 	s.mu.Lock()
 	stream := s.byQuestion[q]
@@ -996,7 +996,7 @@ func (s *questionRoutedStream) Stream(ctx context.Context, messages []chatMessag
 	if stream == nil {
 		return modelTurn{}, errors.New("no stream for question: " + q)
 	}
-	return stream.Stream(ctx, messages, onChunk)
+	return stream.Stream(ctx, messages, onChunk, onReasoning)
 }
 
 type gatedModelStream struct {
@@ -1005,7 +1005,7 @@ type gatedModelStream struct {
 	requests [][]chatMessage
 }
 
-func (s *gatedModelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *gatedModelStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	copied := append([]chatMessage(nil), messages...)
 	s.requests = append(s.requests, copied)
 	select {

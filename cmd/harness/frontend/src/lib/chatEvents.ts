@@ -48,3 +48,21 @@ export function eventErrorText(data: unknown): string {
   }
   return ''
 }
+
+/** Reads step and streamed reasoning text from chat:reasoning-chunk payloads. */
+export function eventReasoningChunk(data: unknown): { step: number, chunk: string } | null {
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+  const value = data as Record<string, unknown>
+  const step = typeof value.step === 'number'
+    ? value.step
+    : typeof value.Step === 'number' ? value.Step : 0
+  const chunk = typeof value.chunk === 'string'
+    ? value.chunk
+    : typeof value.Chunk === 'string' ? value.Chunk : ''
+  if (chunk === '') {
+    return null
+  }
+  return { step, chunk }
+}

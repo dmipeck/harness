@@ -26,16 +26,18 @@ type SessionInfo struct {
 
 // SessionTurnView is one finished Turn shown after switch or resume.
 type SessionTurnView struct {
-	Question string             `json:"question"`
-	Answer   string             `json:"answer"`
-	Traces   []SessionTraceView `json:"traces"`
+	Question  string             `json:"question"`
+	Answer    string             `json:"answer"`
+	Reasoning string             `json:"reasoning,omitempty"`
+	Traces    []SessionTraceView `json:"traces"`
 }
 
 // SessionTraceView is one Tool trace on a finished Turn.
 type SessionTraceView struct {
-	Command  string `json:"command"`
-	Approved bool   `json:"approved"`
-	Output   string `json:"output"`
+	Command          string `json:"command"`
+	Approved         bool   `json:"approved"`
+	Output           string `json:"output"`
+	ReasoningContent string `json:"reasoningContent,omitempty"`
 }
 
 type sessionRecord struct {
@@ -358,15 +360,17 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
 		for _, trace := range turn.Traces {
 			traces = append(traces, SessionTraceView{
-				Command:  trace.Command,
-				Approved: trace.Approved,
-				Output:   trace.Output,
+				Command:          trace.Command,
+				Approved:         trace.Approved,
+				Output:           trace.Output,
+				ReasoningContent: trace.ReasoningContent,
 			})
 		}
 		out = append(out, SessionTurnView{
-			Question: turn.Question,
-			Answer:   turn.Answer,
-			Traces:   traces,
+			Question:  turn.Question,
+			Answer:    turn.Answer,
+			Reasoning: turn.Reasoning,
+			Traces:    traces,
 		})
 	}
 	return out

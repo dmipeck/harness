@@ -30,6 +30,7 @@ describe('turnsFromSessionViews', () => {
       {
         question: 'list files',
         answer: 'done',
+        reasoningBlocks: [],
         pendingCommand: '',
         traces: [{ command: 'ls', approved: true, output: 'a.txt' }],
       },
@@ -63,5 +64,65 @@ describe('parseCurrentSession', () => {
       busy: true,
       pendingCommand: 'ls',
     })
+  })
+})
+
+describe('Turn reasoning', () => {
+  it('keeps Tool reasoning and answer reasoning as ordered blocks', () => {
+    const views: SessionTurnView[] = [
+      {
+        question: 'Run',
+        answer: 'done',
+        reasoning: 'final thought',
+        traces: [{
+          command: 'ls',
+          approved: true,
+          output: 'a.txt',
+          reasoningContent: 'tool thought',
+        }],
+      },
+    ]
+    expect(turnsFromSessionViews(views)).toEqual([
+      {
+        question: 'Run',
+        answer: 'done',
+        reasoningBlocks: ['tool thought', 'final thought'],
+        pendingCommand: '',
+        traces: [{
+          command: 'ls',
+          approved: true,
+          output: 'a.txt',
+          reasoningContent: 'tool thought',
+        }],
+      },
+    ])
+  })
+
+  it('normalizes reasoning fields on Session Turns', () => {
+    const { turns } = parseCurrentSession([
+      { ID: 's1', Title: 'Reasoning' },
+      [{
+        Question: 'Run',
+        Answer: 'done',
+        Reasoning: 'final thought',
+        Traces: [{
+          Command: 'ls',
+          Approved: true,
+          Output: 'a.txt',
+          ReasoningContent: 'tool thought',
+        }],
+      }],
+    ])
+    expect(turns).toEqual([{
+      question: 'Run',
+      answer: 'done',
+      reasoning: 'final thought',
+      traces: [{
+        command: 'ls',
+        approved: true,
+        output: 'a.txt',
+        reasoningContent: 'tool thought',
+      }],
+    }])
   })
 })

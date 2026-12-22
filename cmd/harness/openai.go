@@ -27,7 +27,7 @@ func newOpenAIStream(baseURL, model, apiKey string) *openAIStream {
 	}
 }
 
-func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error) (modelTurn, error) {
+func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChunk func(string) error, onReasoning func(string) error) (modelTurn, error) {
 	payloadMessages := make([]map[string]any, 0, len(messages))
 	for _, message := range messages {
 		payloadMessages = append(payloadMessages, openAIPayloadMessage(message))
@@ -117,6 +117,11 @@ func (s *openAIStream) Stream(ctx context.Context, messages []chatMessage, onChu
 		delta := chunk.Choices[0].Delta
 		if delta.ReasoningContent != "" {
 			reasoning.WriteString(delta.ReasoningContent)
+			if onReasoning != nil {
+				if err := onReasoning(delta.ReasoningContent); err != nil {
+					return modelTurn{}, err
+				}
+			}
 		}
 		if delta.Content != "" {
 			if err := onChunk(delta.Content); err != nil {

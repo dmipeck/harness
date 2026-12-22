@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { eventChunkText, eventErrorText, eventSessionId } from './chatEvents'
+import { eventChunkText, eventErrorText, eventReasoningChunk, eventSessionId } from './chatEvents'
 
 describe('eventSessionId', () => {
   it('reads camelCase and PascalCase session ids', () => {
@@ -22,5 +22,23 @@ describe('eventErrorText', () => {
     expect(eventErrorText({ sessionId: 's1', error: 'down' })).toBe('down')
     expect(eventErrorText({ SessionID: 's1', Error: 'fail' })).toBe('fail')
     expect(eventErrorText('legacy error')).toBe('legacy error')
+  })
+})
+
+describe('eventReasoningChunk', () => {
+  it('reads step and chunk from camelCase and PascalCase payloads', () => {
+    expect(eventReasoningChunk({ sessionId: 's1', step: 2, chunk: 'think' })).toEqual({
+      step: 2,
+      chunk: 'think',
+    })
+    expect(eventReasoningChunk({ SessionID: 's1', Step: 1, Chunk: 'more' })).toEqual({
+      step: 1,
+      chunk: 'more',
+    })
+  })
+
+  it('returns null for empty or malformed payloads', () => {
+    expect(eventReasoningChunk({ sessionId: 's1', chunk: '' })).toBeNull()
+    expect(eventReasoningChunk('legacy')).toBeNull()
   })
 })

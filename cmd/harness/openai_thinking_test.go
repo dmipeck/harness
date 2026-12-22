@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -175,4 +176,102 @@ func writeOpenAIThinkingToolCallSSE(w http.ResponseWriter, reasoning, id, argume
 	})
 	_, _ = io.WriteString(w, "data: "+string(payload)+"\n\n")
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func TestThinkingModeStreamsReasoningEventsAndExposesSessionViewReasoning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeOpenAIChatRequest(t, r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, delta := range []map[string]any{
+			{"reasoning_content": "first "},
+			{"reasoning_content": "thought"},
+			{"content": "Four"},
+		} {
+			payload, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{"delta": delta}},
+			})
+			_, _ = io.WriteString(w, "data: "+string(payload)+"\n\n")
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	var reasoningEvents []reasoningChunkEvent
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, data any) {
+		if name != eventReasoningChunk {
+			return
+		}
+		event, ok := data.(reasoningChunkEvent)
+		if !ok {
+			t.Fatalf("reasoning event data type %T, want reasoningChunkEvent", data)
+		}
+		reasoningEvents = append(reasoningEvents, event)
+	})
+	if err := handler.Ask("What is two plus two?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(reasoningEvents) != 2 {
+		t.Fatalf("reasoning events = %#v, want 2", reasoningEvents)
+	}
+	var reasonings []string
+	for _, event := range reasoningEvents {
+		if event.SessionID == "" {
+			t.Error("reasoning event missing Session id")
+		}
+		if event.Step != 0 {
+			t.Errorf("reasoning event step = %d, want 0", event.Step)
+		}
+		reasonings = append(reasonings, event.Chunk)
+	}
+	if got := strings.Join(reasonings, ""); got != "first thought" {
+		t.Fatalf("streamed reasoning = %q, want first thought", got)
+	}
+	_, views := handler.CurrentSession()
+	if len(views) != 1 {
+		t.Fatalf("Session turns = %#v, want 1", views)
+	}
+	if views[0].Reasoning != "first thought" {
+		t.Fatalf("Session turn reasoning = %q, want first thought", views[0].Reasoning)
+	}
+}
+
+func TestThinkingModeExposesToolReasoningInSessionView(t *testing.T) {
+	const (
+		toolReasoning   = "need to run a command"
+		answerReasoning = "seen the tool output"
+	)
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeOpenAIChatRequest(t, r)
+		requests++
+		if requests == 1 {
+			writeOpenAIThinkingToolCallSSE(w, toolReasoning, "call_1", `{"command":"printf %s hi"}`)
+			return
+		}
+		writeOpenAIThinkingSSE(w, answerReasoning, "done")
+	}))
+	t.Cleanup(server.Close)
+
+	pending := make(chan struct{}, 1)
+	handler := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	handler.workspace = t.TempDir()
+	done := startAsk(handler, "Run a command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	_, views := handler.CurrentSession()
+	if len(views) != 1 || len(views[0].Traces) != 1 {
+		t.Fatalf("Session turns = %#v, want 1 turn with 1 trace", views)
+	}
+	if views[0].Traces[0].ReasoningContent != toolReasoning {
+		t.Fatalf("trace reasoning = %q, want %q", views[0].Traces[0].ReasoningContent, toolReasoning)
+	}
+	if views[0].Reasoning != answerReasoning {
+		t.Fatalf("turn reasoning = %q, want %q", views[0].Reasoning, answerReasoning)
+	}
 }
