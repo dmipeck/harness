@@ -219,9 +219,41 @@ function shellResult(data: unknown): ShellTrace | null {
   return { command, approved, output }
 }
 
+const shellOutputCap = 32 * 1024
+
+function shellChunk(data: unknown): { command: string, chunk: string } | null {
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+  const value = data as Record<string, unknown>
+  const command = typeof value.Command === 'string'
+    ? value.Command
+    : typeof value.command === 'string' ? value.command : ''
+  const chunk = typeof value.Chunk === 'string'
+    ? value.Chunk
+    : typeof value.chunk === 'string' ? value.chunk : ''
+  if (command === '' || chunk === '') {
+    return null
+  }
+  return { command, chunk }
+}
+
+function appendShellChunk(turn: Turn, command: string, chunk: string) {
+  const running = [...turn.traces].reverse().find((trace) => trace.running === true && trace.command === command)
+  if (!running) {
+    return
+  }
+  const remain = shellOutputCap - running.output.length
+  if (remain <= 0) {
+    return
+  }
+  running.output += chunk.length > remain ? chunk.slice(0, remain) : chunk
+}
+
 let stopChunk: (() => void) | undefined
 let stopError: (() => void) | undefined
 let stopShellRequest: (() => void) | undefined
+let stopShellChunk: (() => void) | undefined
 let stopShellResult: (() => void) | undefined
 
 onMounted(() => {
@@ -269,6 +301,17 @@ onMounted(() => {
       current.pendingCommand = shellCommand(event.data)
     }
   })
+  stopShellChunk = Events.On('chat:shell-chunk', (event) => {
+    const sessionId = eventSessionId(event.data)
+    if (sessionId !== '' && sessionId !== activeSessionId.value) {
+      return
+    }
+    const current = turns.value[turns.value.length - 1]
+    const payload = shellChunk(event.data)
+    if (current && payload) {
+      appendShellChunk(current, payload.command, payload.chunk)
+    }
+  })
   stopShellResult = Events.On('chat:shell-result', (event) => {
     const sessionId = eventSessionId(event.data)
     void refreshSessions().catch(() => {
@@ -304,6 +347,7 @@ onUnmounted(() => {
   stopChunk?.()
   stopError?.()
   stopShellRequest?.()
+  stopShellChunk?.()
   stopShellResult?.()
 })
 
@@ -653,6 +697,7 @@ function submitForm() {
           v-if="streaming"
           type="button"
           variant="outline"
+          data-chat-cancel
           @click="cancelAnswer"
         >
           Cancel

@@ -175,6 +175,44 @@ func TestShellOutputIsCappedAt32KiB(t *testing.T) {
 	}
 }
 
+func TestApprovedCommandStreamsOutputChunksBeforeResult(t *testing.T) {
+	stream := approveAndFinish(`printf 'one\n'; sleep 0.15; printf 'two\n'`)
+	var chunks []string
+	resultSeen := false
+	chunkBeforeResult := false
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellChunk {
+			if !resultSeen {
+				chunkBeforeResult = true
+			}
+			ev := data.(shellChunkEvent)
+			chunks = append(chunks, ev.Chunk)
+		}
+		if name == eventShellResult {
+			resultSeen = true
+		}
+	})
+
+	done := startAsk(handler, "Print slowly")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if !chunkBeforeResult {
+		t.Fatal("expected shell-chunk events before shell-result")
+	}
+	if got := strings.Join(chunks, ""); !strings.Contains(got, "one") || !strings.Contains(got, "two") {
+		t.Fatalf("streamed chunks = %q, want one and two", got)
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != "one\ntwo\n" {
+		t.Fatalf("model tool result = %q, want one\\ntwo\\n", got)
+	}
+}
+
 func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	stream := &fakeToolStream{steps: []fakeToolStep{
@@ -918,6 +956,88 @@ func TestCancelStopsRunningCommandAndAbortsTurn(t *testing.T) {
 	}
 	if len(stream.requests) != 1 {
 		t.Fatalf("provider requests = %d, want 1", len(stream.requests))
+	}
+}
+
+func TestCancelWhileStreamingEmitsChunksWithoutShellResult(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	command := "touch " + started + "; printf 'partial\\n'; sleep 5"
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"should not answer"}},
+	}}
+	var chunks []string
+	gotResult := false
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellChunk {
+			chunks = append(chunks, data.(shellChunkEvent).Chunk)
+		}
+		if name == eventShellResult {
+			gotResult = true
+		}
+	})
+
+	done := startAsk(handler, "Stream then cancel")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForFile(t, started)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(chunks) == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	handler.Cancel()
+	waitForAsk(t, done)
+
+	if len(chunks) == 0 {
+		t.Fatal("expected streamed chunks before cancel")
+	}
+	if gotResult {
+		t.Fatal("canceled running command should not emit shell-result")
+	}
+	if len(stream.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(stream.requests))
+	}
+}
+
+func TestTimeoutResultIsTimeoutMessageOnlyAfterChunks(t *testing.T) {
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: `printf 'partial\n'; sleep 5`},
+		{chunks: []string{"timed out answer"}},
+	}}
+	var chunks []string
+	var result shellResultEvent
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellChunk {
+			chunks = append(chunks, data.(shellChunkEvent).Chunk)
+		}
+		if name == eventShellResult {
+			result = data.(shellResultEvent)
+		}
+	})
+	handler.commandTimeout = 200 * time.Millisecond
+
+	done := startAsk(handler, "Timeout after partial")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if len(chunks) == 0 {
+		t.Fatal("expected streamed chunks before timeout")
+	}
+	if result.Output != shellTimedOut {
+		t.Fatalf("shell-result output = %q, want %q", result.Output, shellTimedOut)
+	}
+	if got := toolResultContent(t, stream.requests[1]); got != shellTimedOut {
+		t.Fatalf("model tool result = %q, want %q", got, shellTimedOut)
 	}
 }
 

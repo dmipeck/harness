@@ -168,4 +168,74 @@ describe('Approve Tool-trace collapsible', () => {
     expect((app.find('[data-chat-shell-output]').element as HTMLDetailsElement).open).toBe(true)
     expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
   }, 15_000)
+
+  it('appends shell-chunk text into the Running Tool-trace collapsible', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'partial\n',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Running')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('partial')
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'partial\nfinal\n',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('partial')
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('final')
+  }, 15_000)
+
+  it('keeps streamed partials after Cancel while Running', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'before-cancel',
+    })
+    await flushPromises()
+
+    setCall('main.ChatService.CancelTurn', async () => true)
+    expect(app.find('[data-chat-cancel]').exists()).toBe(true)
+    await app.find('[data-chat-cancel]').trigger('click')
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-trace]').exists()).toBe(true)
+    expect(app.find('[data-chat-shell-output] pre').text()).toContain('before-cancel')
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+  }, 15_000)
+
+  it('settles timeout shell-result to the timeout message only', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    emit('chat:shell-chunk', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      chunk: 'partial-before-timeout',
+    })
+    await flushPromises()
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'The command timed out.',
+    })
+    await flushPromises()
+
+    expect(app.find('[data-chat-shell-output] pre').text()).toBe('The command timed out.')
+  }, 15_000)
 })
