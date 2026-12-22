@@ -10,6 +10,9 @@ import (
 )
 
 const (
+	// agentsDepthEnv is the spec-mandated AGENTS.md depth knob: 1 global only,
+	// 2 adds llms.txt and .agents/AGENTS.md, 3 adds root AGENTS.md, 4 matches 3
+	// because Harness does not traverse subfolder AGENTS.md files.
 	agentsDepthEnv     = "AGENTS_DEPTH"
 	defaultAgentsDepth = 3
 )
