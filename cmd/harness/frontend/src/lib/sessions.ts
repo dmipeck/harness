@@ -21,7 +21,6 @@ export type ChatTurn = {
   question: string
   answer: string
   pendingCommand: string
-  runningCommand: string
   traces: SessionTraceView[]
 }
 
@@ -159,7 +158,6 @@ export function turnsFromSessionViews(views: SessionTurnView[]): ChatTurn[] {
     question: view.question,
     answer: view.answer,
     pendingCommand: '',
-    runningCommand: '',
     traces: view.traces.map((trace) => ({ ...trace })),
   }))
 }

@@ -46,7 +46,7 @@ const sessionInfo = {
   pendingCommand: '',
 }
 
-describe('Approve command feedback', () => {
+describe('Approve Tool-trace collapsible', () => {
   let wrapper: VueWrapper | undefined
   let releaseAsk: ((value?: unknown) => void) | undefined
   let askStarted: Promise<void>
@@ -94,21 +94,10 @@ describe('Approve command feedback', () => {
     return wrapper
   }
 
-  /**
-   * User symptom: after Approve on the first command-permissions prompt,
-   * Harness shows no indication the command was accepted or that it ran.
-   *
-   * The loop is red when, after Approve resolves and before shell-result,
-   * the transcript still looks like an undecided permission prompt (Approve
-   * still actionable) and there is no running/accepted indicator.
-   */
-  it('shows accepted/running feedback after Approve before shell-result', async () => {
-    const app = await mountApp()
-
+  async function approvePendingCommand(app: VueWrapper) {
     const question = app.find('#question')
     expect(question.exists()).toBe(true)
     await question.setValue('q')
-    // SessionPanel also has a form; submit the chat composer only.
     const forms = app.findAll('form')
     const chatForm = forms.find((form) => form.find('#question').exists())
     expect(chatForm).toBeTruthy()
@@ -123,17 +112,60 @@ describe('Approve command feedback', () => {
     await flushPromises()
 
     expect(app.find('[data-chat-shell-request]').exists()).toBe(true)
-    expect(app.find('[data-chat-approve]').exists()).toBe(true)
-
     await app.find('[data-chat-approve]').trigger('click')
     await flushPromises()
+  }
+
+  it('shows Tool-trace collapsible with Running after Approve before shell-result', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
 
     expect(app.find('[data-chat-approve]').exists()).toBe(false)
     expect(app.find('[data-chat-shell-request]').exists()).toBe(false)
-    expect(app.find('[data-chat-shell-running]').exists()).toBe(true)
-    expect(app.find('[data-chat-shell-running]').text()).toContain('ls')
-    expect(app.find('[data-chat-shell-running]').text()).toContain('Running')
+    expect(app.find('[data-chat-shell-running]').exists()).toBe(false)
+    expect(app.find('[data-chat-shell-trace]').exists()).toBe(true)
+    const output = app.find('[data-chat-shell-output]')
+    expect(output.exists()).toBe(true)
+    expect((output.element as HTMLDetailsElement).open).toBe(false)
+    expect(output.find('summary').text()).toBe('Running')
+    expect(app.find('[data-chat-shell-trace]').text()).toContain('ls')
   }, 15_000)
 
-})
+  it('finishes the same collapsible as Command output on shell-result', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
 
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'a.txt',
+    })
+    await flushPromises()
+
+    expect(app.findAll('[data-chat-shell-trace]')).toHaveLength(1)
+    const output = app.find('[data-chat-shell-output]')
+    expect(output.find('summary').text()).toBe('Command output')
+    expect(output.find('pre').text()).toBe('a.txt')
+  }, 15_000)
+
+  it('keeps the collapsible open after finish if the user expanded it while Running', async () => {
+    const app = await mountApp()
+    await approvePendingCommand(app)
+
+    const details = app.find('[data-chat-shell-output]').element as HTMLDetailsElement
+    details.open = true
+    await flushPromises()
+
+    emit('chat:shell-result', {
+      sessionId: 'sess-1',
+      command: 'ls',
+      approved: true,
+      output: 'a.txt',
+    })
+    await flushPromises()
+
+    expect((app.find('[data-chat-shell-output]').element as HTMLDetailsElement).open).toBe(true)
+    expect(app.find('[data-chat-shell-output] summary').text()).toBe('Command output')
+  }, 15_000)
+})
