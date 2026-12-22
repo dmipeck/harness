@@ -172,22 +172,15 @@ func finishOpenAITurn(assembled map[int]*assembledToolCall) (modelTurn, error) {
 	if call == nil {
 		return modelTurn{}, nil
 	}
-	switch call.name {
-	case shellToolName:
-		command, err := shellCommandFromArguments(call.arguments.String())
-		if err != nil {
-			return modelTurn{}, err
-		}
-		return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Command: command}}, nil
-	case skillToolName:
-		name, err := skillNameFromArguments(call.arguments.String())
-		if err != nil {
-			return modelTurn{}, err
-		}
-		return modelTurn{Tool: &toolRequest{ID: call.id, Name: call.name, Skill: name}}, nil
-	default:
+	codec, ok := toolCodecs[call.name]
+	if !ok {
 		return modelTurn{}, nil
 	}
+	request := &toolRequest{ID: call.id, Name: call.name}
+	if err := codec.decode(request, call.arguments.String()); err != nil {
+		return modelTurn{}, err
+	}
+	return modelTurn{Tool: request}, nil
 }
 
 func shellCommandFromArguments(arguments string) (string, error) {
@@ -210,6 +203,40 @@ func skillNameFromArguments(arguments string) (string, error) {
 	return parsed.Name, nil
 }
 
+type toolCodec struct {
+	decode func(call *toolRequest, arguments string) error
+	encode func(call toolCall) map[string]string
+}
+
+var toolCodecs = map[string]toolCodec{
+	shellToolName: {
+		decode: func(call *toolRequest, arguments string) error {
+			command, err := shellCommandFromArguments(arguments)
+			if err != nil {
+				return err
+			}
+			call.Command = command
+			return nil
+		},
+		encode: func(call toolCall) map[string]string {
+			return map[string]string{"command": call.Command}
+		},
+	},
+	skillToolName: {
+		decode: func(call *toolRequest, arguments string) error {
+			name, err := skillNameFromArguments(arguments)
+			if err != nil {
+				return err
+			}
+			call.Skill = name
+			return nil
+		},
+		encode: func(call toolCall) map[string]string {
+			return map[string]string{"name": call.Skill}
+		},
+	},
+}
+
 func openAIPayloadMessage(message chatMessage) map[string]any {
 	payload := map[string]any{
 		"role":    message.Role,
@@ -224,8 +251,8 @@ func openAIPayloadMessage(message chatMessage) map[string]any {
 	calls := make([]map[string]any, 0, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		args := map[string]string{"command": call.Command}
-		if call.Name == skillToolName {
-			args = map[string]string{"name": call.Skill}
+		if codec, ok := toolCodecs[call.Name]; ok {
+			args = codec.encode(call)
 		}
 		arguments, _ := json.Marshal(args)
 		calls = append(calls, map[string]any{
