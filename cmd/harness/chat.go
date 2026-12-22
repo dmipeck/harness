@@ -105,7 +105,7 @@ type modelStream interface {
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
 	Question string
-	Skill    string
+	Skills   []string
 	Answer   string
 	Traces   []shellTrace
 }
@@ -206,21 +206,16 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
 	skillsByName := map[string]skill{}
-	if strings.HasPrefix(question, "/") || transcriptHasSkill(entry.Transcript) {
+	if len(parseSkillCommands(question)) > 0 || transcriptNeedsSkills(entry.Transcript) {
 		workspace := s.workspace
 		if workspace == "" {
 			workspace = defaultWorkspace()
 		}
 		skillsByName = discoverSkills(s.skillRootsLocked(workspace)).byName()
 	}
-	record := chatTurn{Question: question}
-	if token, _ := splitSkillCommand(question); token != "" {
-		if _, ok := skillsByName[token]; ok {
-			record.Skill = token
-		}
-	}
+	record := chatTurn{Question: question, Skills: skillCommandNames(question, skillsByName)}
 	messages := transcriptMessages(entry.Transcript, skillsByName)
-	messages = append(messages, chatMessage{Role: "user", Content: turnUserContent(record, skillsByName)})
+	messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(question, skillsByName)})
 	entry.Transcript = append(entry.Transcript, record)
 	index := len(entry.Transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
@@ -517,7 +512,7 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 		if turn.Answer == "" {
 			continue
 		}
-		messages = append(messages, chatMessage{Role: "user", Content: turnUserContent(turn, skills)})
+		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
 			if callID == "" {
