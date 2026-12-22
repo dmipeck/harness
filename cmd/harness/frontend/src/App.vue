@@ -113,11 +113,14 @@ const skillTokenKey = computed(() => {
   return token ? `${token.start}:${token.query}` : null
 })
 
-function syncCursorPosition(event?: Event) {
-  const target = event?.target
+function syncCursorFromElement(target: EventTarget | null | undefined) {
   if (target instanceof HTMLTextAreaElement) {
     cursorPosition.value = target.selectionStart ?? target.value.length
   }
+}
+
+function syncCursorPosition(event?: Event) {
+  syncCursorFromElement(event?.target)
 }
 
 watch(skillTokenKey, (key, previous) => {
@@ -639,10 +642,7 @@ function submitForm() {
 }
 
 function acceptSkill(skill: SkillInfo) {
-  const target = questionInput.value?.$el
-  if (target instanceof HTMLTextAreaElement) {
-    cursorPosition.value = target.selectionStart ?? target.value.length
-  }
+  syncCursorFromElement(questionInput.value?.$el as EventTarget | null | undefined)
   const token = skillToken.value
   if (!token) {
     return
@@ -683,9 +683,7 @@ function onComposerKeydown(event: KeyboardEvent) {
   if (event.isComposing) {
     return
   }
-  if (event.target instanceof HTMLTextAreaElement) {
-    cursorPosition.value = event.target.selectionStart ?? event.target.value.length
-  }
+  syncCursorFromElement(event.target)
   const token = skillToken.value
   if (token !== null) {
     if (skillPickerOpen.value && event.key === 'ArrowDown') {
