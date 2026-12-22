@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Call, Events } from '@wailsio/runtime'
 import SessionPanel from '@/components/SessionPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { eventChunkText, eventErrorText, eventSessionId } from '@/lib/chatEvents'
-import { createSessionApi } from '@/lib/sessionApi'
+import { createSessionApi, type SkillInfo } from '@/lib/sessionApi'
 import {
   turnsFromSessionViews,
   type SessionInfo,
@@ -46,8 +46,49 @@ const acceptingAnswer = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
 const workspace = ref('')
+const skills = ref<SkillInfo[]>([])
+const skillPickerDismissed = ref(false)
+const focusedSkillIndex = ref(0)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
+const skillQuery = computed(() => {
+  const value = question.value
+  if (!value.startsWith('/') || /\s/.test(value)) {
+    return null
+  }
+  return value.slice(1)
+})
+const matchingSkills = computed(() => {
+  const query = skillQuery.value
+  if (query === null) {
+    return []
+  }
+  const needle = query.toLowerCase()
+  return skills.value
+    .filter((skill) => skill.name.toLowerCase().includes(needle))
+    .sort((a, b) => {
+      const aPrefix = a.name.toLowerCase().startsWith(needle)
+      const bPrefix = b.name.toLowerCase().startsWith(needle)
+      if (aPrefix !== bPrefix) {
+        return aPrefix ? -1 : 1
+      }
+      return a.name.localeCompare(b.name)
+    })
+})
+const skillPickerOpen = computed(() =>
+  skillQuery.value !== null && !skillPickerDismissed.value && matchingSkills.value.length > 0,
+)
+const focusedSkill = computed(() => {
+  if (!skillPickerOpen.value) {
+    return undefined
+  }
+  return matchingSkills.value[Math.min(focusedSkillIndex.value, matchingSkills.value.length - 1)]
+})
+
+watch(skillQuery, () => {
+  focusedSkillIndex.value = 0
+  skillPickerDismissed.value = false
+})
 const streaming = computed(() => streamingBySession.value[activeSessionId.value] ?? false)
 const nextTurnBySession: Record<string, number> = {}
 const currentTurnBySession: Record<string, number> = {}
@@ -89,6 +130,14 @@ async function refreshSessions() {
   sessions.value = await sessionApi.listSessions()
 }
 
+async function refreshSkills() {
+  try {
+    skills.value = await sessionApi.listSkills()
+  } catch {
+    skills.value = []
+  }
+}
+
 function applySessionViews(info: SessionInfo, views: SessionTurnView[]) {
   activeSessionId.value = info.id
   turns.value = turnsFromSessionViews(views)
@@ -104,7 +153,7 @@ async function loadCurrentSession() {
   workspace.value = await sessionApi.currentWorkspace()
   const { info, turns: views } = await sessionApi.currentSession()
   applySessionViews(info, views)
-  await refreshSessions()
+  await Promise.all([refreshSessions(), refreshSkills()])
 }
 
 async function changeWorkspace(path: string) {
@@ -115,7 +164,7 @@ async function changeWorkspace(path: string) {
     workspace.value = await sessionApi.currentWorkspace()
     applySessionViews(info, views)
     acceptingAnswer.value = streaming.value
-    await refreshSessions()
+    await Promise.all([refreshSessions(), refreshSkills()])
   } catch (err) {
     error.value = err instanceof Error && err.message !== ''
       ? err.message
@@ -545,8 +594,67 @@ function submitForm() {
   void flushQueued()
 }
 
+function acceptSkill(skill: SkillInfo) {
+  question.value = `/${skill.name} `
+  skillPickerDismissed.value = true
+  focusedSkillIndex.value = 0
+  void nextTick(() => {
+    const target = document.getElementById('question')
+    if (target instanceof HTMLTextAreaElement) {
+      const end = question.value.length
+      target.focus()
+      target.selectionStart = end
+      target.selectionEnd = end
+    }
+  })
+}
+
+function moveSkillFocus(delta: number) {
+  const total = matchingSkills.value.length
+  if (total === 0) {
+    return
+  }
+  focusedSkillIndex.value = (focusedSkillIndex.value + delta + total) % total
+}
+
 function onComposerKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.isComposing) {
+  if (event.isComposing) {
+    return
+  }
+  if (skillPickerOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveSkillFocus(1)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveSkillFocus(-1)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      skillPickerDismissed.value = true
+      return
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      const skill = focusedSkill.value
+      if (skill) {
+        acceptSkill(skill)
+      }
+      return
+    }
+    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault()
+      const skill = focusedSkill.value
+      if (skill) {
+        acceptSkill(skill)
+      }
+      return
+    }
+  }
+  if (event.key !== 'Enter') {
     return
   }
   if (event.ctrlKey || event.metaKey) {
@@ -724,14 +832,42 @@ function onComposerKeydown(event: KeyboardEvent) {
       </ul>
       <label class="sr-only" for="question">Question</label>
       <div class="flex items-end gap-2">
-        <Textarea
-          id="question"
-          v-model="question"
-          class="min-h-16 flex-1 resize-none"
-          placeholder="Ask a question"
-          autocomplete="off"
-          @keydown="onComposerKeydown"
-        />
+        <div class="relative flex-1">
+          <ul
+            v-if="skillPickerOpen"
+            id="skill-picker"
+            class="absolute bottom-full left-0 mb-2 max-h-64 w-full overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md"
+            role="listbox"
+            aria-label="Skills"
+            data-skill-picker
+          >
+            <li
+              v-for="(skill, index) in matchingSkills"
+              :key="skill.name"
+              role="option"
+              :aria-selected="index === focusedSkillIndex"
+              :data-skill-option="skill.name"
+              class="cursor-pointer rounded-sm px-2 py-1.5"
+              :class="index === focusedSkillIndex ? 'bg-muted' : ''"
+              @mousedown.prevent
+              @click="acceptSkill(skill)"
+            >
+              <p class="text-sm font-medium">{{ skill.name }}</p>
+              <p class="text-xs text-muted-foreground">{{ skill.description }}</p>
+            </li>
+          </ul>
+          <Textarea
+            id="question"
+            v-model="question"
+            class="min-h-16 w-full resize-none"
+            placeholder="Ask a question"
+            autocomplete="off"
+            :aria-controls="skillPickerOpen ? 'skill-picker' : undefined"
+            :aria-expanded="skillPickerOpen ? 'true' : 'false'"
+            aria-autocomplete="list"
+            @keydown="onComposerKeydown"
+          />
+        </div>
         <Button
           v-if="streaming"
           type="button"

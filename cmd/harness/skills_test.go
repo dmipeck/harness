@@ -1,0 +1,269 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeSkill(t *testing.T, dir, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	path := filepath.Join(dir, skillFileName)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return path
+}
+
+func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "dmipeck", "golang", "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n# API\n")
+	writeSkill(t, filepath.Join(root, "mattpocock", "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
+
+	scan := discoverSkills([]string{root})
+	if len(scan.Skills) != 2 {
+		t.Fatalf("Skills = %#v, want 2", scan.Skills)
+	}
+	if scan.Skills[0].Name != "golang-api" || scan.Skills[1].Name != "review" {
+		t.Fatalf("Names = %q, %q", scan.Skills[0].Name, scan.Skills[1].Name)
+	}
+	if scan.Skills[0].Dir != filepath.Join(root, "dmipeck", "golang", "api") {
+		t.Fatalf("Dir = %q", scan.Skills[0].Dir)
+	}
+	if scan.Skills[0].Body != "# API" {
+		t.Fatalf("Body = %q", scan.Skills[0].Body)
+	}
+}
+
+func TestDiscoverSkillsRespectsDepthLimit(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "a", "b", "c"), "---\nname: at-four\ndescription: Included\n---\n")
+	writeSkill(t, filepath.Join(root, "a", "b", "c", "d"), "---\nname: at-five\ndescription: Excluded\n---\n")
+
+	scan := discoverSkills([]string{root})
+	if len(scan.Skills) != 1 || scan.Skills[0].Name != "at-four" {
+		t.Fatalf("Skills = %#v, want only at-four", scan.Skills)
+	}
+}
+
+func TestDiscoverSkillsPrecedenceAndDeterministicTiebreak(t *testing.T) {
+	workspace := t.TempDir()
+	config := t.TempDir()
+	shared := t.TempDir()
+	writeSkill(t, filepath.Join(workspace, ".agents", "skills", "review"), "---\nname: review\ndescription: workspace\n---\n")
+	writeSkill(t, filepath.Join(config, "review"), "---\nname: review\ndescription: config\n---\n")
+	writeSkill(t, filepath.Join(shared, "a", "review"), "---\nname: review\ndescription: shared-a\n---\n")
+	writeSkill(t, filepath.Join(shared, "b", "review"), "---\nname: review\ndescription: shared-b\n---\n")
+
+	scan := discoverSkills([]string{
+		filepath.Join(workspace, ".agents", "skills"),
+		config,
+		shared,
+	})
+	if len(scan.Skills) != 1 {
+		t.Fatalf("Skills = %#v, want 1", scan.Skills)
+	}
+	if scan.Skills[0].Description != "workspace" {
+		t.Fatalf("Description = %q, want workspace", scan.Skills[0].Description)
+	}
+	if len(scan.Warnings) != 3 {
+		t.Fatalf("Warnings = %#v, want 3 shadowed entries", scan.Warnings)
+	}
+
+	onlyShared := discoverSkills([]string{shared})
+	if len(onlyShared.Skills) != 1 || onlyShared.Skills[0].Description != "shared-a" {
+		t.Fatalf("shared-only Skills = %#v, want path-order winner shared-a", onlyShared.Skills)
+	}
+}
+
+func TestDiscoverSkillsLenientValidation(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "no-description"), "---\nname: no-description\n---\n")
+	writeSkill(t, filepath.Join(root, "broken"), "---\nname: [broken\n---\n")
+	writeSkill(t, filepath.Join(root, "missing-name"), "---\ndescription: Falls back to directory\n---\n")
+	writeSkill(t, filepath.Join(root, "odd-name"), "---\nname: Odd\ndescription: Cosmetic issue\n---\n")
+	writeSkill(t, filepath.Join(root, "plain"), "# No frontmatter\n")
+
+	scan := discoverSkills([]string{root})
+	names := map[string]bool{}
+	for _, sk := range scan.Skills {
+		names[sk.Name] = true
+	}
+	if len(scan.Skills) != 2 || !names["missing-name"] || !names["Odd"] {
+		t.Fatalf("Skills = %#v, want missing-name and Odd", scan.Skills)
+	}
+	if len(scan.Warnings) != 5 {
+		t.Fatalf("Warnings = %#v, want 5 diagnostics", scan.Warnings)
+	}
+}
+
+func TestListSkillsReturnsWorkspaceSkills(t *testing.T) {
+	workspace := t.TempDir()
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.useSessionStore(t.TempDir(), workspace)
+
+	got := svc.ListSkills()
+	if len(got) != 1 || got[0].Name != "review" || got[0].Description != "Review changes" {
+		t.Fatalf("ListSkills = %#v", got)
+	}
+}
+
+func TestAskSkillCommandExpandsSkillForModel(t *testing.T) {
+	workspace := t.TempDir()
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "review")
+	writeSkill(t, skillDir, "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "run.sh"), []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stream := &fakeModelStream{chunks: []string{"ok"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.useSessionStore(t.TempDir(), workspace)
+
+	if err := svc.Ask("/review check this PR"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if len(stream.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(stream.requests))
+	}
+	content := lastUserContent(stream.requests[0])
+	for _, want := range []string{
+		`<skill_content name="review">`,
+		"<skill_dir>" + skillDir + "</skill_dir>",
+		"- scripts/run.sh",
+		"# Review\nCheck everything.",
+		"\n\ncheck this PR",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("user content = %q, missing %q", content, want)
+		}
+	}
+	if strings.Contains(content, "description: Review changes") {
+		t.Fatalf("user content = %q, frontmatter was not stripped", content)
+	}
+	if strings.Contains(content, "/review check this PR") {
+		t.Fatalf("user content = %q, Skill command token leaked into the model question", content)
+	}
+
+	turns := svc.liveTranscript()
+	if len(turns) != 1 || turns[0].Question != "/review check this PR" || turns[0].Skill != "review" {
+		t.Fatalf("Transcript = %#v", turns)
+	}
+	_, views := svc.CurrentSession()
+	if len(views) != 1 || views[0].Question != "/review check this PR" {
+		t.Fatalf("Session turns = %#v, want the typed Skill command visible", views)
+	}
+}
+
+func TestAskLaterTurnReExpandsEarlierSkillTurn(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+
+	stream := &fakeModelStream{chunks: []string{"ok"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+
+	if err := svc.Ask("/review first"); err != nil {
+		t.Fatalf("first Ask: %v", err)
+	}
+	if err := svc.Ask("follow up"); err != nil {
+		t.Fatalf("second Ask: %v", err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(stream.requests))
+	}
+	firstUser := stream.requests[1][0]
+	if firstUser.Role != "user" || !strings.Contains(firstUser.Content, `<skill_content name="review">`) {
+		t.Fatalf("replayed first user message = %#v, want expanded Skill content", firstUser)
+	}
+	if lastUserContent(stream.requests[1]) != "follow up" {
+		t.Fatalf("second user content = %q", lastUserContent(stream.requests[1]))
+	}
+}
+
+func TestSessionPersistsSkillAndReplaysOnResume(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\nCheck everything.")
+
+	stream := &fakeModelStream{chunks: []string{"first answer"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.useSessionStore(store, workspace)
+	if err := svc.Ask("/review first"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	raw, err := os.ReadFile(sessionPath(store, workspace, svc.sessions[svc.sessionID].ID))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !strings.Contains(string(raw), `"skill":"review"`) || !strings.Contains(string(raw), `"question":"/review first"`) {
+		t.Fatalf("session JSONL = %s, want stored Skill name and typed question", raw)
+	}
+
+	reopenedStream := &fakeModelStream{chunks: []string{"second answer"}}
+	reopened := newChatService(reopenedStream, nil)
+	reopened.skillRoots = func(string) []string { return []string{root} }
+	reopened.useSessionStore(store, workspace)
+	_, views := reopened.CurrentSession()
+	if len(views) != 1 || views[0].Question != "/review first" {
+		t.Fatalf("resumed turns = %#v", views)
+	}
+	if err := reopened.Ask("follow up"); err != nil {
+		t.Fatalf("Ask after resume: %v", err)
+	}
+	if len(reopenedStream.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reopenedStream.requests))
+	}
+	if !strings.Contains(reopenedStream.requests[0][0].Content, `<skill_content name="review">`) {
+		t.Fatalf("resumed first user message = %#v, want re-expanded Skill content", reopenedStream.requests[0][0])
+	}
+}
+
+func TestAskUnknownSkillCommandStaysQuestion(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
+
+	stream := &fakeModelStream{chunks: []string{"ok"}}
+	svc := newChatService(stream, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	if err := svc.Ask("/nope hello"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if got := lastUserContent(stream.requests[0]); got != "/nope hello" {
+		t.Fatalf("user content = %q, want literal question", got)
+	}
+	if svc.liveTranscript()[0].Skill != "" {
+		t.Fatalf("Skill = %q, want empty", svc.liveTranscript()[0].Skill)
+	}
+}
+
+func TestSkillResourceListingIsCapped(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < skillResourceMaxCount+10; i++ {
+		name := fmt.Sprintf("asset-%03d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resources := listSkillResources(dir)
+	if len(resources) != skillResourceMaxCount {
+		t.Fatalf("resources = %d, want %d", len(resources), skillResourceMaxCount)
+	}
+}

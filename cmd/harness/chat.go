@@ -105,6 +105,7 @@ type modelStream interface {
 // chatTurn is one question, its finished Tool traces, and the answer kept for this window.
 type chatTurn struct {
 	Question string
+	Skill    string
 	Answer   string
 	Traces   []shellTrace
 }
@@ -129,6 +130,7 @@ type ChatService struct {
 	sessions       map[string]*sessionEntry
 	nextTurn       int
 	commandTimeout time.Duration
+	skillRoots     func(workspace string) []string
 }
 
 func newChatService(stream modelStream, emit func(name string, data any)) *ChatService {
@@ -203,9 +205,23 @@ func (s *ChatService) askTurn(question string, turn int) error {
 	}
 	entry := s.sessions[s.sessionID]
 	sessionID := entry.ID
-	messages := transcriptMessages(entry.Transcript)
-	messages = append(messages, chatMessage{Role: "user", Content: question})
-	entry.Transcript = append(entry.Transcript, chatTurn{Question: question})
+	skillsByName := map[string]skill{}
+	if strings.HasPrefix(question, "/") || transcriptHasSkill(entry.Transcript) {
+		workspace := s.workspace
+		if workspace == "" {
+			workspace = defaultWorkspace()
+		}
+		skillsByName = discoverSkills(s.skillRootsLocked(workspace)).byName()
+	}
+	record := chatTurn{Question: question}
+	if token, _ := splitSkillCommand(question); token != "" {
+		if _, ok := skillsByName[token]; ok {
+			record.Skill = token
+		}
+	}
+	messages := transcriptMessages(entry.Transcript, skillsByName)
+	messages = append(messages, chatMessage{Role: "user", Content: turnUserContent(record, skillsByName)})
+	entry.Transcript = append(entry.Transcript, record)
 	index := len(entry.Transcript) - 1
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.activeTurn = turn
@@ -495,13 +511,13 @@ func (s *ChatService) liveTranscript() []chatTurn {
 	return append([]chatTurn(nil), entry.Transcript...)
 }
 
-func transcriptMessages(turns []chatTurn) []chatMessage {
+func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage {
 	messages := make([]chatMessage, 0, len(turns)*2)
 	for _, turn := range turns {
 		if turn.Answer == "" {
 			continue
 		}
-		messages = append(messages, chatMessage{Role: "user", Content: turn.Question})
+		messages = append(messages, chatMessage{Role: "user", Content: turnUserContent(turn, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
 			if callID == "" {

@@ -45,6 +45,7 @@ type sessionRecord struct {
 	Title     string       `json:"title,omitempty"`
 	UpdatedAt time.Time    `json:"updated_at,omitempty"`
 	Question  string       `json:"question,omitempty"`
+	Skill     string       `json:"skill,omitempty"`
 	Answer    string       `json:"answer,omitempty"`
 	Traces    []shellTrace `json:"traces,omitempty"`
 }
@@ -425,6 +426,7 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		V:        sessionRecordVersion,
 		Kind:     "turn",
 		Question: turn.Question,
+		Skill:    turn.Skill,
 		Answer:   turn.Answer,
 		Traces:   turn.Traces,
 	})
@@ -526,6 +528,7 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 			}
 			entry.Turns = append(entry.Turns, chatTurn{
 				Question: rec.Question,
+				Skill:    rec.Skill,
 				Answer:   rec.Answer,
 				Traces:   rec.Traces,
 			})
