@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	skillFileName     = "SKILL.md"
-	skillScanMaxDepth = 4
+	skillFileName = "SKILL.md"
 )
 
 // SkillInfo is one discovered Skill shown in the Skill picker.
@@ -25,15 +24,27 @@ type SkillInfo struct {
 }
 
 type skill struct {
-	Name        string
-	Description string
-	Dir         string
-	Body        string
+	Name                   string
+	Description            string
+	Dir                    string
+	Body                   string
+	DisableModelInvocation bool
+}
+
+// modelInvocable reports whether the Skill catalog and skill Tool may use this Skill.
+func (sk skill) modelInvocable() bool {
+	return !sk.DisableModelInvocation
 }
 
 type skillScan struct {
 	Skills   []skill
 	Warnings []string
+}
+
+func (scan *skillScan) warn(format string, args ...any) {
+	warning := fmt.Sprintf(format, args...)
+	scan.Warnings = append(scan.Warnings, warning)
+	fmt.Fprintln(os.Stderr, warning)
 }
 
 func (scan skillScan) byName() map[string]skill {
@@ -59,21 +70,26 @@ func defaultSkillRoots(workspace string) []string {
 }
 
 // discoverSkills scans skill roots in precedence order; earlier roots win name collisions.
-func discoverSkills(roots []string) skillScan {
+func discoverSkills(roots []string, maxDepth int) skillScan {
+	if maxDepth <= 0 {
+		maxDepth = defaultSkillsMaxDepth
+	}
 	var scan skillScan
 	winners := map[string]string{}
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		for _, path := range findSkillFiles(root) {
+		for _, path := range findSkillFiles(root, maxDepth) {
 			sk, warnings, ok := loadSkillFile(path)
-			scan.Warnings = append(scan.Warnings, warnings...)
+			for _, warning := range warnings {
+				scan.warn("%s", warning)
+			}
 			if !ok {
 				continue
 			}
 			if winner, exists := winners[sk.Name]; exists {
-				scan.Warnings = append(scan.Warnings, fmt.Sprintf("Skill %q at %s shadowed by %s", sk.Name, path, winner))
+				scan.warn("Skill %q at %s shadowed by %s", sk.Name, path, winner)
 				continue
 			}
 			winners[sk.Name] = path
@@ -86,7 +102,7 @@ func discoverSkills(roots []string) skillScan {
 	return scan
 }
 
-func findSkillFiles(root string) []string {
+func findSkillFiles(root string, maxDepth int) []string {
 	var paths []string
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == root {
@@ -98,12 +114,12 @@ func findSkillFiles(root string) []string {
 		}
 		depth := strings.Count(filepath.ToSlash(rel), "/") + 1
 		if entry.IsDir() {
-			if depth >= skillScanMaxDepth {
+			if depth >= maxDepth {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if depth > skillScanMaxDepth || entry.Name() != skillFileName {
+		if depth > maxDepth || entry.Name() != skillFileName {
 			return nil
 		}
 		paths = append(paths, path)
@@ -123,8 +139,9 @@ func loadSkillFile(path string) (skill, []string, bool) {
 		return skill{}, []string{fmt.Sprintf("Skill %s: missing frontmatter", path)}, false
 	}
 	var front struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
+		Name                   string `yaml:"name"`
+		Description            string `yaml:"description"`
+		DisableModelInvocation bool   `yaml:"disable-model-invocation"`
 	}
 	if err := yaml.Unmarshal([]byte(meta), &front); err != nil {
 		return skill{}, []string{fmt.Sprintf("Skill %s: invalid frontmatter: %v", path, err)}, false
@@ -138,15 +155,19 @@ func loadSkillFile(path string) (skill, []string, bool) {
 	} else if !validSkillName(name) {
 		warnings = append(warnings, fmt.Sprintf("Skill %s: name %q should use lowercase letters, digits, and hyphens", path, name))
 	}
+	if dirName := filepath.Base(dir); name != dirName {
+		warnings = append(warnings, fmt.Sprintf("Skill %s: name %q does not match directory name %q", path, name, dirName))
+	}
 	description := strings.TrimSpace(front.Description)
 	if description == "" {
 		return skill{}, append(warnings, fmt.Sprintf("Skill %s: missing description", path)), false
 	}
 	return skill{
-		Name:        name,
-		Description: description,
-		Dir:         dir,
-		Body:        strings.TrimSpace(body),
+		Name:                   name,
+		Description:            description,
+		Dir:                    dir,
+		Body:                   strings.TrimSpace(body),
+		DisableModelInvocation: front.DisableModelInvocation,
 	}, warnings, true
 }
 
@@ -279,9 +300,10 @@ func (s *ChatService) ListSkills() []SkillInfo {
 		workspace = defaultWorkspace()
 	}
 	roots := s.skillRootsLocked(workspace)
+	depth := s.skillMaxDepthLocked()
 	s.mu.Unlock()
 
-	scan := discoverSkills(roots)
+	scan := discoverSkills(roots, depth)
 	infos := make([]SkillInfo, 0, len(scan.Skills))
 	for _, sk := range scan.Skills {
 		infos = append(infos, SkillInfo{Name: sk.Name, Description: sk.Description})
@@ -294,4 +316,11 @@ func (s *ChatService) skillRootsLocked(workspace string) []string {
 		return s.skillRoots(workspace)
 	}
 	return defaultSkillRoots(workspace)
+}
+
+func (s *ChatService) skillMaxDepthLocked() int {
+	if s.skillsMaxDepth > 0 {
+		return s.skillsMaxDepth
+	}
+	return defaultSkillsMaxDepth
 }

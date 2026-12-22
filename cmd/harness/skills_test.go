@@ -21,12 +21,33 @@ func writeSkill(t *testing.T, dir, content string) string {
 	return path
 }
 
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+	fn()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	os.Stderr = old
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	return string(data)
+}
+
 func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, filepath.Join(root, "dmipeck", "golang", "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n# API\n")
 	writeSkill(t, filepath.Join(root, "mattpocock", "review"), "---\nname: review\ndescription: Review changes\n---\n# Review\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 2 {
 		t.Fatalf("Skills = %#v, want 2", scan.Skills)
 	}
@@ -41,14 +62,81 @@ func TestDiscoverSkillsNestedAndKeyedByFrontmatterName(t *testing.T) {
 	}
 }
 
+func TestDefaultSkillRootsPrecedenceAcrossWorkspaceConfigAndShared(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+
+	writeSkill(t, filepath.Join(workspace, ".agents", "skills", "review"), "---\nname: review\ndescription: workspace\n---\n")
+	writeSkill(t, filepath.Join(xdgConfig, "harness", "skills", "review"), "---\nname: review\ndescription: config\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "dmipeck", "review"), "---\nname: review\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(xdgConfig, "harness", "skills", "config-wins"), "---\nname: config-wins\ndescription: config\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "config-wins"), "---\nname: config-wins\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(home, ".agents", "skills", "shared", "flattened-name"), "---\nname: flattened-name\ndescription: shared only\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.useSessionStore(t.TempDir(), workspace)
+
+	var skills []SkillInfo
+	captureStderr(t, func() {
+		skills = svc.ListSkills()
+	})
+	if len(skills) != 3 {
+		t.Fatalf("ListSkills = %#v, want 3 Skills", skills)
+	}
+	want := []SkillInfo{
+		{Name: "config-wins", Description: "config"},
+		{Name: "flattened-name", Description: "shared only"},
+		{Name: "review", Description: "workspace"},
+	}
+	for i := range want {
+		if skills[i] != want[i] {
+			t.Fatalf("ListSkills = %#v, want %#v", skills, want)
+		}
+	}
+}
+
 func TestDiscoverSkillsRespectsDepthLimit(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, filepath.Join(root, "a", "b", "c"), "---\nname: at-four\ndescription: Included\n---\n")
 	writeSkill(t, filepath.Join(root, "a", "b", "c", "d"), "---\nname: at-five\ndescription: Excluded\n---\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 1 || scan.Skills[0].Name != "at-four" {
 		t.Fatalf("Skills = %#v, want only at-four", scan.Skills)
+	}
+}
+
+func TestDiscoverSkillsRespectsConfiguredDepth(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "---\nname: at-one\ndescription: One\n---\n")
+	writeSkill(t, filepath.Join(root, "a"), "---\nname: at-two\ndescription: Two\n---\n")
+	writeSkill(t, filepath.Join(root, "a", "b"), "---\nname: at-three\ndescription: Three\n---\n")
+
+	cases := []struct {
+		depth int
+		want  []string
+	}{
+		{depth: 1, want: []string{"at-one"}},
+		{depth: 2, want: []string{"at-one", "at-two"}},
+		{depth: 3, want: []string{"at-one", "at-three", "at-two"}},
+	}
+	for _, tc := range cases {
+		scan := discoverSkills([]string{root}, tc.depth)
+		var names []string
+		for _, sk := range scan.Skills {
+			names = append(names, sk.Name)
+		}
+		if len(names) != len(tc.want) {
+			t.Fatalf("depth %d: names = %v, want %v", tc.depth, names, tc.want)
+		}
+		for i := range tc.want {
+			if names[i] != tc.want[i] {
+				t.Fatalf("depth %d: names = %v, want %v", tc.depth, names, tc.want)
+			}
+		}
 	}
 }
 
@@ -65,7 +153,7 @@ func TestDiscoverSkillsPrecedenceAndDeterministicTiebreak(t *testing.T) {
 		filepath.Join(workspace, ".agents", "skills"),
 		config,
 		shared,
-	})
+	}, defaultSkillsMaxDepth)
 	if len(scan.Skills) != 1 {
 		t.Fatalf("Skills = %#v, want 1", scan.Skills)
 	}
@@ -76,7 +164,7 @@ func TestDiscoverSkillsPrecedenceAndDeterministicTiebreak(t *testing.T) {
 		t.Fatalf("Warnings = %#v, want 3 shadowed entries", scan.Warnings)
 	}
 
-	onlyShared := discoverSkills([]string{shared})
+	onlyShared := discoverSkills([]string{shared}, defaultSkillsMaxDepth)
 	if len(onlyShared.Skills) != 1 || onlyShared.Skills[0].Description != "shared-a" {
 		t.Fatalf("shared-only Skills = %#v, want path-order winner shared-a", onlyShared.Skills)
 	}
@@ -90,7 +178,7 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	writeSkill(t, filepath.Join(root, "odd-name"), "---\nname: Odd\ndescription: Cosmetic issue\n---\n")
 	writeSkill(t, filepath.Join(root, "plain"), "# No frontmatter\n")
 
-	scan := discoverSkills([]string{root})
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
 	names := map[string]bool{}
 	for _, sk := range scan.Skills {
 		names[sk.Name] = true
@@ -98,8 +186,106 @@ func TestDiscoverSkillsLenientValidation(t *testing.T) {
 	if len(scan.Skills) != 2 || !names["missing-name"] || !names["Odd"] {
 		t.Fatalf("Skills = %#v, want missing-name and Odd", scan.Skills)
 	}
-	if len(scan.Warnings) != 5 {
-		t.Fatalf("Warnings = %#v, want 5 diagnostics", scan.Warnings)
+	if len(scan.Warnings) != 6 {
+		t.Fatalf("Warnings = %#v, want 6 diagnostics", scan.Warnings)
+	}
+}
+
+func TestDiscoverSkillsWarnsWhenNameDiffersFromDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "api"), "---\nname: golang-api\ndescription: OpenAPI Go codegen\n---\n")
+
+	var scan skillScan
+	stderr := captureStderr(t, func() {
+		scan = discoverSkills([]string{root}, defaultSkillsMaxDepth)
+	})
+	if len(scan.Skills) != 1 || scan.Skills[0].Name != "golang-api" {
+		t.Fatalf("Skills = %#v, want golang-api loaded", scan.Skills)
+	}
+	if !strings.Contains(stderr, "golang-api") || !strings.Contains(stderr, "does not match") {
+		t.Fatalf("stderr = %q, want name/directory mismatch warning", stderr)
+	}
+}
+
+func TestListSkillsReportsDiscoveryWarningsOnStderr(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	sharedRoot := t.TempDir()
+	writeSkill(t, filepath.Join(workspaceRoot, "review"), "---\nname: review\ndescription: workspace\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "review"), "---\nname: review\ndescription: shared\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "no-description"), "---\nname: no-description\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "broken"), "---\nname: [broken\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "missing-name"), "---\ndescription: Falls back\n---\n")
+	writeSkill(t, filepath.Join(sharedRoot, "different-dir"), "---\nname: actual-name\ndescription: Mismatched name\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{workspaceRoot, sharedRoot} }
+
+	var got []SkillInfo
+	stderr := captureStderr(t, func() {
+		got = svc.ListSkills()
+	})
+	if len(got) != 3 {
+		t.Fatalf("ListSkills = %#v, want review, missing-name, actual-name", got)
+	}
+	if got[0].Name != "actual-name" || got[1].Name != "missing-name" || got[2].Name != "review" || got[2].Description != "workspace" {
+		t.Fatalf("ListSkills = %#v", got)
+	}
+	for _, want := range []string{"missing description", "invalid frontmatter", "missing name", "does not match", "shadowed"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, missing %q", stderr, want)
+		}
+	}
+}
+
+func TestDiscoverSkillsParsesDisableModelInvocation(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "manual-only"), "---\nname: manual-only\ndescription: User invoked only\ndisable-model-invocation: true\n---\nBody\n")
+	writeSkill(t, filepath.Join(root, "automatic"), "---\nname: automatic\ndescription: Available to the model\n---\nBody\n")
+
+	scan := discoverSkills([]string{root}, defaultSkillsMaxDepth)
+	byName := scan.byName()
+	manual, ok := byName["manual-only"]
+	if !ok {
+		t.Fatalf("manual-only missing from %#v", scan.Skills)
+	}
+	if !manual.DisableModelInvocation || manual.modelInvocable() {
+		t.Fatalf("manual-only DisableModelInvocation = %v, modelInvocable = %v; want disabled", manual.DisableModelInvocation, manual.modelInvocable())
+	}
+	automatic, ok := byName["automatic"]
+	if !ok {
+		t.Fatalf("automatic missing from %#v", scan.Skills)
+	}
+	if automatic.DisableModelInvocation || !automatic.modelInvocable() {
+		t.Fatalf("automatic DisableModelInvocation = %v, modelInvocable = %v; want enabled", automatic.DisableModelInvocation, automatic.modelInvocable())
+	}
+}
+
+func TestListSkillsIncludesModelDisabledSkills(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "manual-only"), "---\nname: manual-only\ndescription: User invoked only\ndisable-model-invocation: true\n---\nBody\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+
+	got := svc.ListSkills()
+	if len(got) != 1 || got[0].Name != "manual-only" {
+		t.Fatalf("ListSkills = %#v, want model-disabled Skill still listed", got)
+	}
+}
+
+func TestListSkillsUsesConfiguredMaxDepth(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "---\nname: at-one\ndescription: One\n---\n")
+	writeSkill(t, filepath.Join(root, "a"), "---\nname: at-two\ndescription: Two\n---\n")
+	writeSkill(t, filepath.Join(root, "a", "b"), "---\nname: at-three\ndescription: Three\n---\n")
+
+	svc := newChatService(&fakeModelStream{}, nil)
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.skillsMaxDepth = 2
+
+	got := svc.ListSkills()
+	if len(got) != 2 || got[0].Name != "at-one" || got[1].Name != "at-two" {
+		t.Fatalf("ListSkills = %#v, want at-one and at-two", got)
 	}
 }
 

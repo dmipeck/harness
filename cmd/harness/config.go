@@ -22,12 +22,14 @@ const (
 	keyModelAPIKey    = "model.api_key"
 	keyWorkspace      = "workspace"
 	keyCommandTimeout = "command.timeout"
+	keySkillsMaxDepth = "skills.max_depth"
 
-	defaultWindowTitle  = "Harness"
-	defaultWindowWidth  = 800
-	defaultWindowHeight = 600
-	defaultModelBaseURL = "https://api.openai.com/v1"
-	defaultModelName    = "gpt-4o-mini"
+	defaultWindowTitle    = "Harness"
+	defaultWindowWidth    = 800
+	defaultWindowHeight   = 600
+	defaultModelBaseURL   = "https://api.openai.com/v1"
+	defaultModelName      = "gpt-4o-mini"
+	defaultSkillsMaxDepth = 4
 )
 
 // appConfig is the native configuration passed into the app.
@@ -40,6 +42,7 @@ type appConfig struct {
 	APIKey         string
 	Workspace      string
 	CommandTimeout time.Duration
+	SkillsMaxDepth int
 }
 
 func loadConfig(cmd *cobra.Command) (appConfig, error) {
@@ -53,8 +56,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	v.SetDefault(keyModelName, defaultModelName)
 	v.SetDefault(keyWorkspace, defaultWorkspace())
 	v.SetDefault(keyCommandTimeout, time.Duration(0))
+	v.SetDefault(keySkillsMaxDepth, defaultSkillsMaxDepth)
 
-	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyWorkspace, keyCommandTimeout} {
+	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyWorkspace, keyCommandTimeout, keySkillsMaxDepth} {
 		if err := v.BindEnv(key); err != nil {
 			return appConfig{}, err
 		}
@@ -86,6 +90,7 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 		APIKey:         v.GetString(keyModelAPIKey),
 		Workspace:      v.GetString(keyWorkspace),
 		CommandTimeout: v.GetDuration(keyCommandTimeout),
+		SkillsMaxDepth: v.GetInt(keySkillsMaxDepth),
 	}
 	if cfg.Title == "" {
 		return appConfig{}, fmt.Errorf("%s must not be empty", keyWindowTitle)
@@ -107,6 +112,9 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	}
 	if cfg.CommandTimeout < 0 {
 		return appConfig{}, fmt.Errorf("%s must not be negative", keyCommandTimeout)
+	}
+	if cfg.SkillsMaxDepth <= 0 {
+		return appConfig{}, fmt.Errorf("%s must be positive", keySkillsMaxDepth)
 	}
 	return cfg, nil
 }
