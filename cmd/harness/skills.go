@@ -114,6 +114,9 @@ func findSkillFiles(root string, maxDepth int) []string {
 		}
 		depth := strings.Count(filepath.ToSlash(rel), "/") + 1
 		if entry.IsDir() {
+			if entry.Name() == ".git" || entry.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
 			if depth >= maxDepth {
 				return filepath.SkipDir
 			}
