@@ -658,9 +658,6 @@ func (s *ChatService) liveTranscript() []chatTurn {
 func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage {
 	messages := make([]chatMessage, 0, len(turns)*2)
 	for _, turn := range turns {
-		if turn.Answer == "" {
-			continue
-		}
 		messages = append(messages, chatMessage{Role: "user", Content: expandSkillCommands(turn.Question, skills)})
 		for _, trace := range turn.Traces {
 			callID := trace.ID
@@ -690,7 +687,9 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 				chatMessage{Role: "tool", Content: trace.Output, ToolCallID: callID},
 			)
 		}
-		messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer, ReasoningContent: turn.Reasoning})
+		if turn.Answer != "" {
+			messages = append(messages, chatMessage{Role: "assistant", Content: turn.Answer, ReasoningContent: turn.Reasoning})
+		}
 	}
 	return messages
 }

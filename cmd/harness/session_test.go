@@ -416,7 +416,8 @@ func TestProviderErrorIsSavedLoggedAndSessionCanContinue(t *testing.T) {
 		t.Fatalf("Session JSONL = %s, want question and error response", raw)
 	}
 
-	reopened := newChatService(&fakeModelStream{chunks: []string{"continued"}}, nil)
+	later := &fakeModelStream{chunks: []string{"continued"}}
+	reopened := newChatService(later, nil)
 	reopened.useSessionStore(store, workspace)
 	info, _ := reopened.CurrentSession()
 	if info.ID != open.ID {
@@ -428,6 +429,13 @@ func TestProviderErrorIsSavedLoggedAndSessionCanContinue(t *testing.T) {
 	if err := reopened.Ask("Try again"); err != nil {
 		t.Fatalf("Ask after errored Session resume: %v", err)
 	}
+	if len(later.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(later.requests))
+	}
+	assertTurnMessages(t, later.requests[0],
+		chatMessage{Role: "user", Content: "Will this error?"},
+		chatMessage{Role: "user", Content: "Try again"},
+	)
 	raw, err = os.ReadFile(sessionPath(store, workspace, open.ID))
 	if err != nil {
 		t.Fatalf("ReadFile Session after continue: %v", err)
