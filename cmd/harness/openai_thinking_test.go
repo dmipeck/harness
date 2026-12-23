@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -274,4 +275,122 @@ func TestThinkingModeExposesToolReasoningInSessionView(t *testing.T) {
 	if views[0].Reasoning != answerReasoning {
 		t.Fatalf("turn reasoning = %q, want %q", views[0].Reasoning, answerReasoning)
 	}
+}
+
+func TestOpenAIThinkingModePassesReasoningContentBackOnSkillToolCall(t *testing.T) {
+	const (
+		skillReasoning  = "need the research skill"
+		answerReasoning = "seen the skill instructions"
+	)
+	_, workspace := isolatedInstructionEnv(t)
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "research"), "---\nname: research\ndescription: Research a topic\n---\n# Research\nGather sources.")
+
+	var requests []openAIChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		requests = append(requests, req)
+		switch len(requests) {
+		case 1:
+			writeOpenAIThinkingNamedToolCallSSE(w, skillReasoning, "call_skill", skillToolName, `{"name":"research"}`)
+		case 2:
+			if !assistantMessageHasReasoningContent(req.Messages, skillReasoning) {
+				writeThinkingMode400(w)
+				return
+			}
+			writeOpenAIThinkingSSE(w, answerReasoning, "researched")
+		default:
+			writeThinkingMode400(w)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	svc := newChatService(newOpenAIStream(server.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	svc.skillRoots = func(string) []string { return []string{root} }
+	svc.useSessionStore(t.TempDir(), workspace)
+	if err := svc.Ask("research this"); err != nil {
+		t.Fatalf("Ask after skill tool call failed: %v", err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+}
+
+func writeOpenAIThinkingNamedToolCallSSE(w http.ResponseWriter, reasoning, id, name, arguments string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	payload, _ := json.Marshal(map[string]any{
+		"choices": []map[string]any{{
+			"delta": map[string]any{
+				"reasoning_content": reasoning,
+				"tool_calls": []map[string]any{{
+					"index": 0,
+					"id":    id,
+					"type":  "function",
+					"function": map[string]any{
+						"name":      name,
+						"arguments": arguments,
+					},
+				}},
+			},
+		}},
+	})
+	_, _ = io.WriteString(w, "data: "+string(payload)+"\n\n")
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func TestOpenAIThinkingModePassesSkillReasoningContentAfterSessionResume(t *testing.T) {
+	const (
+		skillReasoning  = "need the research skill"
+		answerReasoning = "seen the skill instructions"
+	)
+	_, workspace := isolatedInstructionEnv(t)
+	root := t.TempDir()
+	writeSkill(t, filepath.Join(root, "research"), "---\nname: research\ndescription: Research a topic\n---\n# Research\nGather sources.")
+	store := t.TempDir()
+
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		if hasAssistantToolCall(req.Messages, skillToolName) {
+			writeOpenAIThinkingSSE(w, answerReasoning, "researched")
+			return
+		}
+		writeOpenAIThinkingNamedToolCallSSE(w, skillReasoning, "call_skill", skillToolName, `{"name":"research"}`)
+	}))
+	t.Cleanup(first.Close)
+
+	original := newChatService(newOpenAIStream(first.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	original.skillRoots = func(string) []string { return []string{root} }
+	original.useSessionStore(store, workspace)
+	if err := original.Ask("research this"); err != nil {
+		t.Fatalf("first Ask failed: %v", err)
+	}
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeOpenAIChatRequest(t, r)
+		if !assistantMessageHasReasoningContent(req.Messages, skillReasoning) ||
+			!assistantMessageHasReasoningContent(req.Messages, answerReasoning) {
+			writeThinkingMode400(w)
+			return
+		}
+		writeOpenAIThinkingSSE(w, "second thought", "second answer")
+	}))
+	t.Cleanup(second.Close)
+
+	resumed := newChatService(newOpenAIStream(second.URL+"/v1", "test-model", "test-key"), func(string, any) {})
+	resumed.skillRoots = func(string) []string { return []string{root} }
+	resumed.useSessionStore(store, workspace)
+	if err := resumed.Ask("follow up"); err != nil {
+		t.Fatalf("follow-up after Session resume failed: %v", err)
+	}
+}
+
+func hasAssistantToolCall(messages []openAIChatMessage, name string) bool {
+	for _, message := range messages {
+		for _, call := range message.ToolCalls {
+			if message.Role == "assistant" && call.Function.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }

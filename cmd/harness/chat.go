@@ -312,13 +312,14 @@ func (s *ChatService) askTurn(question string, turn int) error {
 				callID = "call_skill"
 			}
 			traces = append(traces, toolTrace{
-				Kind:  traceKindSkill,
-				ID:    callID,
-				Skill: outcome.Tool.Skill,
+				Kind:             traceKindSkill,
+				ID:               callID,
+				Skill:            outcome.Tool.Skill,
+				ReasoningContent: outcome.ReasoningContent,
 			})
 			s.emit(eventSkillTrace, skillTraceEvent{SessionID: sessionID, Skill: outcome.Tool.Skill})
 			messages = append(messages,
-				chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+				chatMessage{Role: "assistant", ReasoningContent: outcome.ReasoningContent, ToolCalls: []toolCall{{
 					ID:    callID,
 					Name:  skillToolName,
 					Skill: outcome.Tool.Skill,
@@ -666,7 +667,7 @@ func transcriptMessages(turns []chatTurn, skills map[string]skill) []chatMessage
 					callID = "call_skill"
 				}
 				messages = append(messages,
-					chatMessage{Role: "assistant", ToolCalls: []toolCall{{
+					chatMessage{Role: "assistant", ReasoningContent: trace.ReasoningContent, ToolCalls: []toolCall{{
 						ID:    callID,
 						Name:  skillToolName,
 						Skill: trace.Skill,
