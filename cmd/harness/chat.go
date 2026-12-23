@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +128,16 @@ type chatTurn struct {
 	Skills    []string
 	Answer    string
 	Reasoning string
+	Error     string
 	Traces    []toolTrace
+}
+
+// logError writes failed Turn and command errors to stdout for local diagnosis.
+func logError(err error) {
+	if err == nil {
+		return
+	}
+	fmt.Fprintf(os.Stdout, "harness: error: %v\n", err)
 }
 
 // toolTrace is one shell or skill Tool request kept with a finished turn.
@@ -345,26 +356,37 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		live.askRunning = false
 		live.pending = nil
 		live.pendingCommand = ""
-		if !wasCanceled && err == nil {
-			if strings.TrimSpace(answer.String()) == "" {
-				err = errEmptyAnswer
-				if index < len(live.Transcript) {
-					live.Transcript[index].Answer = ""
-				}
-			} else {
+		if !wasCanceled {
+			if err == nil && strings.TrimSpace(answer.String()) != "" {
 				live.Transcript[index].Answer = answer.String()
 				live.Transcript[index].Reasoning = answerReasoning
+				live.Transcript[index].Error = ""
 				live.Transcript[index].Traces = traces
 				if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
 					err = persistErr
 				} else {
 					live.finishedTurn = turn
 				}
+			} else {
+				if err == nil {
+					err = errEmptyAnswer
+				}
+				if index < len(live.Transcript) {
+					// Save the failed Turn, its failed commands, and the error response.
+					live.Transcript[index].Answer = ""
+					live.Transcript[index].Reasoning = ""
+					live.Transcript[index].Error = err.Error()
+					live.Transcript[index].Traces = append([]toolTrace(nil), traces...)
+					if persistErr := s.persistFinishedTurnLocked(live, live.Transcript[index]); persistErr != nil {
+						logError(persistErr)
+					}
+				}
 			}
 		} else if index < len(live.Transcript) {
-			// Drop partial text so unfinished Turns are not treated as finished.
+			// Drop partial text so canceled Turns are not treated as finished.
 			live.Transcript[index].Answer = ""
 			live.Transcript[index].Reasoning = ""
+			live.Transcript[index].Error = ""
 			live.Transcript[index].Traces = nil
 		}
 	}
@@ -375,6 +397,7 @@ func (s *ChatService) askTurn(question string, turn int) error {
 		return nil
 	}
 	if err != nil {
+		logError(err)
 		s.emit(eventProviderError, providerErrorEvent{SessionID: sessionID, Error: err.Error()})
 		return err
 	}
@@ -544,6 +567,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 					trace.Output = cmdErr.Error()
 				}
 				trace.Error = cmdErr.Error()
+				logError(cmdErr)
 			} else {
 				trace.Output = runErr.Error()
 				trace.Error = runErr.Error()
@@ -551,6 +575,9 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 			}
 		} else {
 			trace.Output = output
+			if output == shellTimedOut {
+				logError(errors.New(shellTimedOut))
+			}
 		}
 	}
 	s.mu.Lock()

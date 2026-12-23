@@ -30,6 +30,7 @@ type SessionTurnView struct {
 	Skills    []string           `json:"skills,omitempty"`
 	Answer    string             `json:"answer"`
 	Reasoning string             `json:"reasoning,omitempty"`
+	Error     string             `json:"error,omitempty"`
 	Traces    []SessionTraceView `json:"traces"`
 }
 
@@ -40,6 +41,7 @@ type SessionTraceView struct {
 	Command          string `json:"command,omitempty"`
 	Approved         bool   `json:"approved,omitempty"`
 	Output           string `json:"output,omitempty"`
+	Error            string `json:"error,omitempty"`
 	ReasoningContent string `json:"reasoningContent,omitempty"`
 }
 
@@ -54,6 +56,7 @@ type sessionRecord struct {
 	Skill     string      `json:"skill,omitempty"`
 	Answer    string      `json:"answer,omitempty"`
 	Reasoning string      `json:"reasoning,omitempty"`
+	Error     string      `json:"error,omitempty"`
 	Traces    []toolTrace `json:"traces,omitempty"`
 }
 
@@ -359,7 +362,14 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 	out := make([]SessionTurnView, 0, len(e.Transcript))
 	for i, turn := range e.Transcript {
 		inFlight := e.askRunning && i == len(e.Transcript)-1
-		if turn.Answer == "" && !inFlight {
+		hasFailedCommand := false
+		for _, trace := range turn.Traces {
+			if trace.Error != "" {
+				hasFailedCommand = true
+				break
+			}
+		}
+		if turn.Answer == "" && !inFlight && !hasFailedCommand {
 			continue
 		}
 		traces := make([]SessionTraceView, 0, len(turn.Traces))
@@ -370,6 +380,7 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 				Command:          trace.Command,
 				Approved:         trace.Approved,
 				Output:           trace.Output,
+				Error:            trace.Error,
 				ReasoningContent: trace.ReasoningContent,
 			})
 		}
@@ -378,6 +389,7 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 			Skills:    append([]string(nil), turn.Skills...),
 			Answer:    turn.Answer,
 			Reasoning: turn.Reasoning,
+			Error:     turn.Error,
 			Traces:    traces,
 		})
 	}
@@ -456,6 +468,7 @@ func appendSessionTurn(root, workspace string, entry *sessionEntry, turn chatTur
 		Skills:    turn.Skills,
 		Answer:    turn.Answer,
 		Reasoning: turn.Reasoning,
+		Error:     turn.Error,
 		Traces:    turn.Traces,
 	})
 }
@@ -551,7 +564,7 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 				entry.UpdatedAt = rec.UpdatedAt
 			}
 		case "turn":
-			if rec.Answer == "" {
+			if rec.Answer == "" && rec.Error == "" {
 				continue
 			}
 			skills := rec.Skills
@@ -564,6 +577,7 @@ func loadSession(root, workspace, id string) (*sessionEntry, error) {
 				Skills:    skills,
 				Answer:    rec.Answer,
 				Reasoning: rec.Reasoning,
+				Error:     rec.Error,
 				Traces:    traces,
 			})
 		}

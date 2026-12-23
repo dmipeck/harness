@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -248,6 +249,191 @@ func TestCanceledTurnDoesNotResumeAsFinished(t *testing.T) {
 	}
 	if len(turns) != 1 || turns[0].Question != "Keep this" || turns[0].Answer != "kept" {
 		t.Fatalf("resumed Turns = %#v, want only the finished Turn", turns)
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdout-*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	old := os.Stdout
+	os.Stdout = f
+	defer func() { os.Stdout = old }()
+	fn()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	os.Stdout = old
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	return string(data)
+}
+
+func TestFailedCommandIsSavedLoggedAndReplayedOnResume(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	command := `printf 'command-blew-up\n' >&2; exit 3`
+	stream := approveAndFinish(command)
+	pending := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+
+	var askErr error
+	stdout := captureStdout(t, func() {
+		done := startAsk(svc, "Run the failing command")
+		waitForShellRequest(t, pending)
+		svc.Approve()
+		select {
+		case askErr = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Ask did not finish after failed command")
+		}
+	})
+	if askErr != nil {
+		t.Fatalf("Ask after failed command = %v, want no error", askErr)
+	}
+	if !strings.Contains(stdout, "command-blew-up") || !strings.Contains(stdout, "exit status 3") {
+		t.Fatalf("stdout = %q, want failed command error", stdout)
+	}
+
+	raw, err := os.ReadFile(sessionPath(store, workspace, open.ID))
+	if err != nil {
+		t.Fatalf("ReadFile Session: %v", err)
+	}
+	log := string(raw)
+	for _, want := range []string{"Run the failing command", "command-blew-up", "exit status 3"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("Session JSONL = %s, missing %q", log, want)
+		}
+	}
+
+	later := &fakeModelStream{chunks: []string{"follow-up"}}
+	reopened := newChatService(later, nil)
+	reopened.useSessionStore(store, workspace)
+	if err := reopened.Ask("What happened?"); err != nil {
+		t.Fatalf("Ask after resume: %v", err)
+	}
+	if len(later.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(later.requests))
+	}
+	assertToolTraceTurn(t, later.requests[0],
+		"Run the failing command",
+		[]toolTraceWant{{
+			callID:  "call_shell",
+			command: command,
+			result:  "command-blew-up\n",
+		}},
+		"done",
+		"What happened?",
+	)
+}
+
+func TestMissingWorkspaceFailureIsSavedWithCommandAndError(t *testing.T) {
+	store := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "missing-workspace")
+	command := `printf %s should-not-run`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"continued after fixing workspace"}},
+	}}
+	pending := make(chan struct{}, 1)
+	svc := newChatService(stream, func(name string, _ any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+	})
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+
+	var askErr error
+	stdout := captureStdout(t, func() {
+		done := startAsk(svc, "Run in a missing Workspace")
+		waitForShellRequest(t, pending)
+		svc.Approve()
+		askErr = waitForAskError(t, done)
+	})
+	if askErr == nil {
+		t.Fatal("expected missing Workspace to fail the Tool")
+	}
+	if !strings.Contains(stdout, errMissingWorkspace.Error()) {
+		t.Fatalf("stdout = %q, want %q", stdout, errMissingWorkspace.Error())
+	}
+	raw, err := os.ReadFile(sessionPath(store, workspace, open.ID))
+	if err != nil {
+		t.Fatalf("ReadFile Session: %v", err)
+	}
+	log := string(raw)
+	for _, want := range []string{command, errMissingWorkspace.Error()} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("Session JSONL = %s, missing %q", log, want)
+		}
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"next"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	_, turns := reopened.CurrentSession()
+	if len(turns) != 1 || len(turns[0].Traces) != 1 || turns[0].Traces[0].Command != command || turns[0].Traces[0].Error == "" {
+		t.Fatalf("resumed failed command Turns = %#v", turns)
+	}
+}
+
+func TestProviderErrorIsSavedLoggedAndSessionCanContinue(t *testing.T) {
+	store := t.TempDir()
+	workspace := t.TempDir()
+	errText := "provider status 401: invalid key"
+	stream := &sequencedModelStream{steps: []fakeStreamStep{
+		{err: errors.New(errText)},
+		{chunks: []string{"recovered"}},
+	}}
+	svc := newChatService(stream, nil)
+	svc.useSessionStore(store, workspace)
+	open := svc.CreateSession()
+
+	var askErr error
+	stdout := captureStdout(t, func() {
+		askErr = svc.Ask("Will this error?")
+	})
+	if askErr == nil || !strings.Contains(askErr.Error(), errText) {
+		t.Fatalf("Ask error = %v, want %q", askErr, errText)
+	}
+	if !strings.Contains(stdout, errText) {
+		t.Fatalf("stdout = %q, want %q", stdout, errText)
+	}
+	raw, err := os.ReadFile(sessionPath(store, workspace, open.ID))
+	if err != nil {
+		t.Fatalf("ReadFile Session: %v", err)
+	}
+	if !strings.Contains(string(raw), "Will this error?") || !strings.Contains(string(raw), errText) {
+		t.Fatalf("Session JSONL = %s, want question and error response", raw)
+	}
+
+	reopened := newChatService(&fakeModelStream{chunks: []string{"continued"}}, nil)
+	reopened.useSessionStore(store, workspace)
+	info, _ := reopened.CurrentSession()
+	if info.ID != open.ID {
+		t.Fatalf("resumed errored Session id = %q, want %q", info.ID, open.ID)
+	}
+	if info.Title != "Will this error?" {
+		t.Fatalf("resumed errored Session title = %q, want Will this error?", info.Title)
+	}
+	if err := reopened.Ask("Try again"); err != nil {
+		t.Fatalf("Ask after errored Session resume: %v", err)
+	}
+	raw, err = os.ReadFile(sessionPath(store, workspace, open.ID))
+	if err != nil {
+		t.Fatalf("ReadFile Session after continue: %v", err)
+	}
+	if !strings.Contains(string(raw), "continued") || !strings.Contains(string(raw), "Try again") {
+		t.Fatalf("Session JSONL after continue = %s, want new finished Turn", raw)
 	}
 }
 
