@@ -16,6 +16,7 @@ type Turn = {
 }
 
 const props = defineProps<{
+  yolo?: boolean
   seed?: {
     id: string
     title: string
@@ -30,6 +31,7 @@ const props = defineProps<{
 }>()
 
 const store = createMockSessionStore(props.seed)
+const yolo = ref(props.yolo ?? false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
 const workspace = ref(store.currentWorkspace())
@@ -128,6 +130,48 @@ onMounted(() => {
           <p class="whitespace-pre-wrap font-medium" data-chat-question>
             {{ turn.question }}
           </p>
+          <template
+            v-for="(trace, traceIndex) in turn.traces"
+            :key="traceIndex"
+          >
+            <div
+              v-if="'skill' in trace && trace.kind === 'skill'"
+              class="space-y-2"
+            >
+              <p class="whitespace-pre-wrap font-mono text-sm">
+                {{ trace.skill }}
+              </p>
+            </div>
+            <div
+              v-else
+              class="space-y-2"
+              data-mock-shell-trace
+            >
+              <p class="whitespace-pre-wrap font-mono text-sm">
+                {{ 'command' in trace ? trace.command : '' }}
+              </p>
+              <p
+                v-if="'yolo' in trace && trace.yolo"
+                class="text-xs uppercase tracking-wide text-muted-foreground"
+                data-mock-yolo-trace
+              >
+                YOLO
+              </p>
+              <p
+                v-if="'approved' in trace && !trace.approved"
+                class="text-sm text-muted-foreground"
+              >
+                Rejected
+              </p>
+              <details
+                v-else
+                class="rounded-md border border-border px-3 py-2"
+              >
+                <summary class="cursor-pointer text-sm">Command output</summary>
+                <pre class="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">{{ 'output' in trace ? trace.output : '' }}</pre>
+              </details>
+            </div>
+          </template>
           <div
             v-if="turn.pendingCommand"
             class="space-y-2 rounded-md border border-border px-3 py-2"
@@ -154,6 +198,23 @@ onMounted(() => {
           Empty Session
         </p>
       </div>
+      <form
+        class="border-t border-border p-4"
+        @submit.prevent
+      >
+        <label
+          class="ml-auto flex w-fit cursor-pointer items-center gap-1.5 text-sm"
+          :class="yolo ? 'font-medium text-destructive' : 'text-muted-foreground'"
+        >
+          <input
+            v-model="yolo"
+            type="checkbox"
+            class="size-4 cursor-pointer accent-destructive"
+            data-mock-yolo
+          >
+          yolo
+        </label>
+      </form>
     </div>
   </div>
 </template>

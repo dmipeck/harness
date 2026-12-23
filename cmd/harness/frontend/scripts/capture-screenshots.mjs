@@ -102,6 +102,25 @@ const states = [
     },
   },
   {
+    name: 'yolo-mode-off',
+    async run(page, base, shot) {
+      // Gated request: the composer checkbox is off and Approve/Reject waits.
+      await page.goto(demoUrl(base, 'yolo-off'), { waitUntil: 'networkidle0' })
+      await page.waitForSelector('[data-chat-shell-request]')
+      await shot()
+    },
+  },
+  {
+    name: 'yolo-mode-on',
+    async run(page, base, shot) {
+      // YOLO mode on: the checkbox warns, the YOLO traces are marked, no prompt.
+      await page.goto(demoUrl(base, 'yolo-on'), { waitUntil: 'networkidle0' })
+      await page.waitForFunction(() => document.querySelector('[data-mock-yolo]')?.checked === true)
+      await page.waitForSelector('[data-mock-yolo-trace]')
+      await shot()
+    },
+  },
+  {
     name: 'session-panel-pending-command',
     async run(page, base, shot) {
       // Pending-command indicator on an inactive Session.
