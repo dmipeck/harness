@@ -9,6 +9,7 @@ export type ShellTraceView = {
   kind?: 'shell'
   command: string
   approved: boolean
+  yolo?: boolean
   output: string
   error?: string
   reasoningContent?: string
@@ -113,9 +114,11 @@ export function normalizeSessionTurnView(value: unknown): SessionTurnView | null
       }
       const reasoningContent = stringField(trace, 'reasoningContent', 'ReasoningContent')
       const error = stringField(trace, 'error', 'Error')
+      const yolo = boolField(trace, 'yolo', 'YOLO')
       traces.push({
         command,
         approved: boolField(trace, 'approved', 'Approved'),
+        ...(yolo ? { yolo: true } : {}),
         output: stringField(trace, 'output', 'Output'),
         ...(error === '' ? {} : { error }),
         ...(reasoningContent === '' ? {} : { reasoningContent }),

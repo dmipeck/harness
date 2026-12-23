@@ -89,4 +89,13 @@ describe('createSessionApi', () => {
     })
     expect(call).toHaveBeenCalledWith('main.ChatService.SetWorkspace', '/tmp/b')
   })
+
+  it('reads and sets YOLO mode', async () => {
+    const call = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(undefined)
+    const api = createSessionApi(call)
+    await expect(api.yoloMode()).resolves.toBe(true)
+    await expect(api.setYoloMode(true)).resolves.toBeUndefined()
+    expect(call).toHaveBeenNthCalledWith(1, 'main.ChatService.YOLO')
+    expect(call).toHaveBeenNthCalledWith(2, 'main.ChatService.SetYOLO', true)
+  })
 })

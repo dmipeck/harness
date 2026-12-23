@@ -80,6 +80,7 @@ const queuedBySession = ref<Record<string, string[]>>({})
 const streamingBySession = ref<Record<string, boolean>>({})
 const error = ref('')
 const acceptingAnswer = ref(false)
+const yolo = ref(false)
 const sessions = ref<SessionInfo[]>([])
 const activeSessionId = ref('')
 const workspace = ref('')
@@ -321,6 +322,14 @@ function shellCommand(data: unknown) {
   return ''
 }
 
+function shellYolo(data: unknown): boolean {
+  if (!data || typeof data !== 'object') {
+    return false
+  }
+  const value = data as Record<string, unknown>
+  return value.YOLO === true || value.yolo === true
+}
+
 function shellResult(data: unknown): ShellTrace | null {
   if (!data || typeof data !== 'object') {
     return null
@@ -338,7 +347,7 @@ function shellResult(data: unknown): ShellTrace | null {
   if (command === '') {
     return null
   }
-  return { command, approved, output }
+  return { command, approved, ...(shellYolo(value) ? { yolo: true } : {}), output }
 }
 
 const shellOutputCap = 32 * 1024
@@ -438,7 +447,14 @@ onMounted(() => {
     }
     const current = turns.value[turns.value.length - 1]
     if (current) {
-      current.pendingCommand = shellCommand(event.data)
+      const command = shellCommand(event.data)
+      if (shellYolo(event.data)) {
+        // YOLO mode approves the request without a decision, so the trace starts Running here.
+        current.pendingCommand = ''
+        current.traces.push({ command, approved: true, yolo: true, output: '', running: true })
+      } else {
+        current.pendingCommand = command
+      }
     }
   })
   stopShellChunk = Events.On('chat:shell-chunk', (event) => {
@@ -468,6 +484,9 @@ onMounted(() => {
       if (running) {
         running.approved = result.approved
         running.output = result.output
+        if (result.yolo) {
+          running.yolo = true
+        }
         running.running = false
       } else {
         current.traces.push(result)
@@ -487,6 +506,11 @@ onMounted(() => {
     if (current && skill !== '') {
       current.traces.push({ kind: 'skill', skill })
     }
+  })
+  void sessionApi.yoloMode().then((enabled) => {
+    yolo.value = enabled
+  }).catch(() => {
+    // The checkbox stays unchecked when the backend state cannot be read.
   })
   void loadCurrentSession().catch((err) => {
     if (error.value === '') {
@@ -597,6 +621,29 @@ async function sendQuestion() {
   question.value = ''
   await askQuestions([text])
   await afterTurn(sessionId)
+}
+
+async function toggleYolo(event: Event) {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) {
+    return
+  }
+  const enabled = target.checked
+  yolo.value = enabled
+  if (enabled) {
+    const current = turns.value[turns.value.length - 1]
+    if (current && current.pendingCommand !== '') {
+      // Enabling YOLO mode approves the waiting request, so show it Running now.
+      const command = current.pendingCommand
+      current.pendingCommand = ''
+      current.traces.push({ command, approved: true, yolo: true, output: '', running: true })
+    }
+  }
+  try {
+    await sessionApi.setYoloMode(enabled)
+  } catch {
+    yolo.value = !enabled
+  }
 }
 
 async function approveCommand() {
@@ -876,6 +923,13 @@ function onComposerKeydown(event: KeyboardEvent) {
               {{ trace.command }}
             </p>
             <p
+              v-if="trace.yolo"
+              class="text-xs uppercase tracking-wide text-muted-foreground"
+              data-chat-yolo-trace
+            >
+              YOLO
+            </p>
+            <p
               v-if="!trace.approved"
               class="text-sm text-muted-foreground"
             >
@@ -1031,6 +1085,19 @@ function onComposerKeydown(event: KeyboardEvent) {
             @keydown="onComposerKeydown"
           />
         </div>
+        <label
+          class="flex cursor-pointer items-center gap-1.5 pb-2 text-sm"
+          :class="yolo ? 'font-medium text-destructive' : 'text-muted-foreground'"
+        >
+          <input
+            type="checkbox"
+            class="size-4 cursor-pointer accent-destructive"
+            data-chat-yolo
+            :checked="yolo"
+            @change="toggleYolo"
+          >
+          yolo
+        </label>
         <Button
           v-if="streaming"
           type="button"
