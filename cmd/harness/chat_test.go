@@ -441,6 +441,9 @@ func TestAskSucceedsAfterToolFailure(t *testing.T) {
 	assertTurnMessages(t, stream.requests[2],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "Run a command"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: errMissingWorkspace.Error()},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
 	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
@@ -574,6 +577,9 @@ func TestAskSucceedsAfterCommandStartFailure(t *testing.T) {
 	assertTurnMessages(t, stream.requests[2],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "Run a command"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: "fork/exec /bin/sh: permission denied"},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
 	if handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
@@ -749,7 +755,7 @@ func TestCancelAbortsInFlightProviderRequest(t *testing.T) {
 	}
 }
 
-func TestCancelOmitsCanceledTurnFromNextRequest(t *testing.T) {
+func TestCancelKeepsPromptOnNextRequest(t *testing.T) {
 	stream := newFakeCancelStream(
 		fakeStreamCall{waitForCancel: true},
 		fakeStreamCall{chunks: []string{"Six"}},
@@ -765,11 +771,12 @@ func TestCancelOmitsCanceledTurnFromNextRequest(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
 
-func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
+func TestCancelAfterPartialTextKeepsPromptButOmitsPartialAnswer(t *testing.T) {
 	stream := newFakeCancelStream(
 		fakeStreamCall{chunks: []string{"Fo", "ur"}, waitForCancel: true},
 		fakeStreamCall{chunks: []string{"Six"}},
@@ -799,6 +806,7 @@ func TestCancelAfterPartialTextOmitsCanceledTurnFromNextRequest(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
@@ -826,6 +834,7 @@ func TestCancelKeepsEarlierFinishedTurnOnNextRequest(t *testing.T) {
 	assertTurnMessages(t, stream.requests[2],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
 		chatMessage{Role: "user", Content: "What is four plus four?"},
 	)
 }
@@ -891,11 +900,12 @@ func TestCancelBeforeAskStartsAbortsTurn(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
 
-func TestCancelOmitsTurnWhenStreamReturnsNilAfterCancel(t *testing.T) {
+func TestCancelKeepsPromptWhenStreamReturnsNilAfterCancel(t *testing.T) {
 	stream := newFakeCancelStream(
 		fakeStreamCall{chunks: []string{"Four"}, waitForCancel: true, returnNilOnCancel: true},
 		fakeStreamCall{chunks: []string{"Six"}},
@@ -911,6 +921,7 @@ func TestCancelOmitsTurnWhenStreamReturnsNilAfterCancel(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
@@ -1078,7 +1089,7 @@ func TestTimeoutResultIsTimeoutMessageOnlyAfterChunks(t *testing.T) {
 	}
 }
 
-func TestCancelWaitingForApprovalOmitsTurnFromNextRequest(t *testing.T) {
+func TestCancelWaitingForApprovalKeepsPromptOnNextRequest(t *testing.T) {
 	stream := &fakeToolStream{steps: []fakeToolStep{
 		{command: `printf %s hidden`},
 		{chunks: []string{"Six"}},
@@ -1097,11 +1108,12 @@ func TestCancelWaitingForApprovalOmitsTurnFromNextRequest(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
 
-func TestCancelRunningCommandOmitsTurnFromNextRequest(t *testing.T) {
+func TestCancelRunningCommandKeepsPromptOnNextRequest(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	command := "touch " + started + " && sleep 5"
@@ -1125,6 +1137,7 @@ func TestCancelRunningCommandOmitsTurnFromNextRequest(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
 	}
 	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 }
@@ -1282,7 +1295,31 @@ func assertEmptyFinishedAnswerFails(t *testing.T, stream modelStream) {
 	}
 }
 
-func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
+func TestAskNextRequestIncludesPromptAfterProviderFailure(t *testing.T) {
+	stream := &sequencedModelStream{
+		steps: []fakeStreamStep{
+			{err: errors.New("provider unavailable")},
+			{chunks: []string{"Six"}},
+		},
+	}
+	handler := newChatService(stream, func(string, any) {})
+
+	if err := handler.Ask("What is two plus two?"); err == nil {
+		t.Fatal("expected provider failure")
+	}
+	if err := handler.Ask("And three plus three?"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(stream.requests))
+	}
+	assertTurnMessages(t, stream.requests[1],
+		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "user", Content: "And three plus three?"},
+	)
+}
+
+func TestAskIncludesFailedPromptOnNextRequest(t *testing.T) {
 	stream := &sequencedModelStream{
 		steps: []fakeStreamStep{
 			{chunks: nil},
@@ -1311,6 +1348,7 @@ func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
 	}
 	assertTurnMessages(t, stream.requests[1],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 	)
 
 	if err := handler.Ask("What is three plus three?"); err == nil {
@@ -1324,7 +1362,9 @@ func TestAskEmptyFinishedAnswerOmitsTurnFromNextRequest(t *testing.T) {
 	}
 	assertTurnMessages(t, stream.requests[3],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
+		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
 		chatMessage{Role: "user", Content: "What is three plus three?"},
 	)
 	if len(handler.liveTranscript()) < 2 || handler.liveTranscript()[1].Answer != "Four" {
@@ -1417,6 +1457,7 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 	assertTurnMessages(t, stream.requests[2],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
 		chatMessage{Role: "user", Content: "What is two plus four?"},
 	)
 	if len(handler.liveTranscript()) < 1 || handler.liveTranscript()[0].Question != "What is two plus two?" || handler.liveTranscript()[0].Answer != "Four" {
@@ -1428,7 +1469,7 @@ func TestAskSucceedsAfterProviderFailure(t *testing.T) {
 	}
 }
 
-func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
+func TestAskMidStreamFailureKeepsPromptButOmitsUnfinishedAnswer(t *testing.T) {
 	stream := &sequencedModelStream{
 		steps: []fakeStreamStep{
 			{chunks: []string{"Four"}},
@@ -1465,6 +1506,7 @@ func TestAskMidStreamFailureOmitsUnfinishedAnswerFromNextRequest(t *testing.T) {
 	assertTurnMessages(t, stream.requests[2],
 		chatMessage{Role: "user", Content: "What is two plus two?"},
 		chatMessage{Role: "assistant", Content: "Four"},
+		chatMessage{Role: "user", Content: "What is three plus three?"},
 		chatMessage{Role: "user", Content: "What is four plus four?"},
 	)
 }
@@ -1678,7 +1720,7 @@ func TestAskIncludesSeveralEarlierToolTracesOnLaterQuestion(t *testing.T) {
 	)
 }
 
-func TestCanceledToolTurnStaysOutOfLaterQuestion(t *testing.T) {
+func TestCanceledToolTurnKeepsPromptInLaterQuestion(t *testing.T) {
 	stream := &fakeToolStream{steps: []fakeToolStep{
 		{command: `printf %s kept`},
 		{chunks: []string{"kept that output"}},
@@ -1703,19 +1745,17 @@ func TestCanceledToolTurnStaysOutOfLaterQuestion(t *testing.T) {
 	if len(stream.requests) != 4 {
 		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
 	}
-	assertToolTraceTurn(t, stream.requests[3],
-		"Keep this",
-		[]toolTraceWant{{
-			callID:  "call_shell",
-			command: `printf %s kept`,
-			result:  "kept",
-		}},
-		"kept that output",
-		"What stayed?",
+	assertTurnMessages(t, stream.requests[3],
+		chatMessage{Role: "user", Content: "Keep this"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: "kept"},
+		chatMessage{Role: "assistant", Content: "kept that output"},
+		chatMessage{Role: "user", Content: "Cancel this"},
+		chatMessage{Role: "user", Content: "What stayed?"},
 	)
 }
 
-func TestFailedToolTurnStaysOutOfLaterQuestion(t *testing.T) {
+func TestFailedToolTurnStaysInLaterQuestion(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-workspace")
 	stream := &fakeToolStream{steps: []fakeToolStep{
 		{command: `printf %s kept`},
@@ -1743,19 +1783,19 @@ func TestFailedToolTurnStaysOutOfLaterQuestion(t *testing.T) {
 	if len(stream.requests) != 4 {
 		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
 	}
-	assertToolTraceTurn(t, stream.requests[3],
-		"Keep this",
-		[]toolTraceWant{{
-			callID:  "call_shell",
-			command: `printf %s kept`,
-			result:  "kept",
-		}},
-		"kept that output",
-		"What stayed?",
+	assertTurnMessages(t, stream.requests[3],
+		chatMessage{Role: "user", Content: "Keep this"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: "kept"},
+		chatMessage{Role: "assistant", Content: "kept that output"},
+		chatMessage{Role: "user", Content: "Fail this"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: errMissingWorkspace.Error()},
+		chatMessage{Role: "user", Content: "What stayed?"},
 	)
 }
 
-func TestFailedCommandStartTurnStaysOutOfLaterQuestion(t *testing.T) {
+func TestFailedCommandStartTurnStaysInLaterQuestion(t *testing.T) {
 	stream := &fakeToolStream{steps: []fakeToolStep{
 		{command: `printf %s kept`},
 		{chunks: []string{"kept that output"}},
@@ -1782,15 +1822,15 @@ func TestFailedCommandStartTurnStaysOutOfLaterQuestion(t *testing.T) {
 	if len(stream.requests) != 4 {
 		t.Fatalf("provider requests = %d, want 4", len(stream.requests))
 	}
-	assertToolTraceTurn(t, stream.requests[3],
-		"Keep this",
-		[]toolTraceWant{{
-			callID:  "call_shell",
-			command: `printf %s kept`,
-			result:  "kept",
-		}},
-		"kept that output",
-		"What stayed?",
+	assertTurnMessages(t, stream.requests[3],
+		chatMessage{Role: "user", Content: "Keep this"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: "kept"},
+		chatMessage{Role: "assistant", Content: "kept that output"},
+		chatMessage{Role: "user", Content: "Fail this"},
+		chatMessage{Role: "assistant", Content: ""},
+		chatMessage{Role: "tool", Content: "fork/exec /bin/sh: permission denied"},
+		chatMessage{Role: "user", Content: "What stayed?"},
 	)
 }
 
