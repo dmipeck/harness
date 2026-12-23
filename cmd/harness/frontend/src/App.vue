@@ -90,6 +90,7 @@ const focusedSkillIndex = ref(0)
 const skillPickerList = ref<HTMLElement | null>(null)
 const cursorPosition = ref(0)
 const questionInput = ref<ComponentPublicInstance | null>(null)
+const chatContainer = ref<HTMLElement | null>(null)
 const queued = computed(() => queuedBySession.value[activeSessionId.value] ?? [])
 const canSend = computed(() => question.value.trim() !== '' || queued.value.length > 0)
 const skillToken = computed(() => skillTokenAt(question.value, cursorPosition.value))
@@ -212,6 +213,9 @@ function applySessionViews(info: SessionInfo, views: SessionTurnView[]) {
       current.pendingCommand = info.pendingCommand
     }
   }
+  // Opening a Session lands on its newest Turn; an old scroll offset from
+  // another Session would otherwise point at unrelated content.
+  void nextTick(scrollChatToBottom)
 }
 
 async function loadCurrentSession() {
@@ -402,6 +406,7 @@ onMounted(() => {
     const current = turns.value[turns.value.length - 1]
     if (current) {
       current.answer += chunk
+      maybeScrollToBottom()
     }
   })
   stopReasoningChunk = Events.On('chat:reasoning-chunk', (event) => {
@@ -418,6 +423,7 @@ onMounted(() => {
       const blocks = [...current.reasoningBlocks]
       blocks[payload.step] = (blocks[payload.step] ?? '') + payload.chunk
       current.reasoningBlocks = blocks
+      maybeScrollToBottom()
     }
   })
   stopError = Events.On('chat:provider-error', (event) => {
@@ -430,6 +436,7 @@ onMounted(() => {
     }
     const message = eventErrorText(event.data)
     error.value = message !== '' ? message : 'The answer did not arrive.'
+    maybeScrollToBottom()
     if (message === 'The answer was empty') {
       const current = turns.value[turns.value.length - 1]
       if (current && current.answer.trim() === '') {
@@ -452,8 +459,10 @@ onMounted(() => {
         // YOLO mode approves the request without a decision, so the trace starts Running here.
         current.pendingCommand = ''
         current.traces.push({ command, approved: true, yolo: true, output: '', running: true })
+        maybeScrollToBottom()
       } else {
         current.pendingCommand = command
+        maybeScrollToBottom()
       }
     }
   })
@@ -466,6 +475,7 @@ onMounted(() => {
     const payload = shellChunk(event.data)
     if (current && payload) {
       appendShellChunk(current, payload.command, payload.chunk)
+      maybeScrollToBottom()
     }
   })
   stopShellResult = Events.On('chat:shell-result', (event) => {
@@ -491,6 +501,7 @@ onMounted(() => {
       } else {
         current.traces.push(result)
       }
+      maybeScrollToBottom()
     }
   })
   stopSkillTrace = Events.On('chat:skill-trace', (event) => {
@@ -505,6 +516,7 @@ onMounted(() => {
     const current = turns.value[turns.value.length - 1]
     if (current && skill !== '') {
       current.traces.push({ kind: 'skill', skill })
+      maybeScrollToBottom()
     }
   })
   void sessionApi.yoloMode().then((enabled) => {
@@ -542,6 +554,7 @@ async function askQuestions(questions: string[], fromQueue = false) {
   const sessionId = activeSessionId.value
   const text = questions.join('\n')
   turns.value.push({ question: text, answer: '', reasoningBlocks: [], pendingCommand: '', traces: [] })
+  maybeScrollToBottom()
   if (!fromQueue) {
     error.value = ''
   }
@@ -637,6 +650,7 @@ async function toggleYolo(event: Event) {
       const command = current.pendingCommand
       current.pendingCommand = ''
       current.traces.push({ command, approved: true, yolo: true, output: '', running: true })
+      maybeScrollToBottom()
     }
   }
   try {
@@ -656,6 +670,7 @@ async function approveCommand() {
   const command = current.pendingCommand
   current.pendingCommand = ''
   current.traces.push({ command, approved: true, output: '', running: true })
+  maybeScrollToBottom()
   void refreshSessions().catch(() => {
     // Panel refresh is best-effort after Approve.
   })
@@ -710,6 +725,27 @@ async function cancelAnswer() {
   } catch {
     // Cancel is silent: a finished or already-stopped turn stays usable.
   }
+}
+
+function scrollChatToBottom() {
+  const container = chatContainer.value
+  if (container) {
+    container.scrollTop = container.scrollHeight
+  }
+}
+
+function maybeScrollToBottom() {
+  const container = chatContainer.value
+  if (!container) {
+    return
+  }
+  // Read layout before the queued DOM update grows the transcript, so the
+  // check reflects where the reader was, not where the new content pushed them.
+  // The small tolerance absorbs sub-pixel rounding at the bottom edge.
+  if (container.scrollHeight - container.scrollTop - container.clientHeight > 4) {
+    return
+  }
+  void nextTick(scrollChatToBottom)
 }
 
 function submitForm() {
@@ -871,6 +907,7 @@ function onComposerKeydown(event: KeyboardEvent) {
     />
     <div class="flex min-w-0 flex-1 flex-col">
     <div
+      ref="chatContainer"
       class="flex-1 overflow-y-auto px-4 py-6"
       data-chat-transcript
       aria-label="Chat"
