@@ -6,3 +6,4 @@
 /.envrc
 cmd/harness/frontend/node_modules/
 cmd/harness/frontend/dist/
+cmd/harness/frontend/screenshots/

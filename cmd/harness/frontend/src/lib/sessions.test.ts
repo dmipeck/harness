@@ -86,6 +86,23 @@ describe('normalizeSessionTurnView traces', () => {
   })
 })
 
+describe('normalizeSessionTurnView traces', () => {
+  it('keeps the yolo flag on shell traces and defaults it to false', () => {
+    const turn = normalizeSessionTurnView({
+      question: 'list files',
+      answer: 'done',
+      traces: [
+        { kind: 'shell', command: 'ls', approved: true, yolo: true, output: 'a.txt' },
+        { command: 'pwd', approved: true, output: '/tmp' },
+      ],
+    })
+    expect(turn?.traces).toEqual([
+      { command: 'ls', approved: true, yolo: true, output: 'a.txt' },
+      { command: 'pwd', approved: true, output: '/tmp' },
+    ])
+  })
+})
+
 describe('parseCurrentSession', () => {
   it('reads Wails multi-return as Session plus Turns', () => {
     const info: SessionInfo = { id: 's1', title: 'Hello' }

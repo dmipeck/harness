@@ -24,6 +24,8 @@ export type SessionApi = {
   deleteSession: (id: string) => Promise<void>
   currentWorkspace: () => Promise<string>
   setWorkspace: (workspace: string) => Promise<{ info: SessionInfo; turns: SessionTurnView[] }>
+  yoloMode: () => Promise<boolean>
+  setYoloMode: (enabled: boolean) => Promise<void>
 }
 
 function normalizeSkillList(value: unknown): SkillInfo[] {
@@ -86,6 +88,12 @@ export function createSessionApi(call: SessionCall): SessionApi {
     },
     async setWorkspace(workspace: string) {
       return parseCurrentSession(await call('main.ChatService.SetWorkspace', workspace))
+    },
+    async yoloMode() {
+      return (await call('main.ChatService.YOLO')) === true
+    },
+    async setYoloMode(enabled: boolean) {
+      await call('main.ChatService.SetYOLO', enabled)
     },
   }
 }

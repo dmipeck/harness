@@ -59,8 +59,41 @@ const seed =
             ],
           },
         ]
-      : mode === 'pending'
+      : mode === 'yolo-off'
         ? [
+            {
+              id: 'session-yolo-off',
+              title: 'List Workspace files',
+              busy: true,
+              pendingCommand: 'ls -la',
+              turns: [
+                {
+                  question: 'List Workspace files',
+                  answer: '',
+                  traces: [],
+                },
+              ],
+            },
+          ]
+        : mode === 'yolo-on'
+          ? [
+              {
+                id: 'session-yolo-on',
+                title: 'List Workspace files',
+                turns: [
+                  {
+                    question: 'List Workspace files',
+                    answer: 'Here are the files in the Workspace.',
+                    traces: [
+                      { command: 'ls', approved: true, yolo: true, output: 'README.md\nGLOSSARY.md\n' },
+                      { command: 'pwd', approved: true, output: '/home/user/harness\n' },
+                    ],
+                  },
+                ],
+              },
+            ]
+          : mode === 'pending'
+          ? [
             {
               id: 'session-open',
               title: 'What is a Turn?',
@@ -89,5 +122,5 @@ const seed =
         : undefined
 
 createApp({
-  render: () => h(MockSessionApp, { seed }),
+  render: () => h(MockSessionApp, { seed, yolo: mode === 'yolo-on' }),
 }).mount('#app')
