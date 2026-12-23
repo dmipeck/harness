@@ -30,7 +30,7 @@ A host capability the model may request during a Turn. The Tools are `shell` and
 _Avoid_: function, action
 
 **Tool trace**:
-The record of one Tool request on a Turn: for `shell`, the command, whether it was approved or rejected, and any capped output; for `skill`, the Skill that was loaded.
+The record of one Tool request on a Turn: for `shell`, the command, whether it was approved, rejected, or approved by YOLO mode, and any capped output; for `skill`, the Skill that was loaded.
 _Avoid_: tool call, shell result, command log
 
 **Turn**:
@@ -43,3 +43,7 @@ _Avoid_: chain of thought, thinking trace, thought
 
 **Workspace**:
 The host directory that is the Tool's working directory and the project root ceiling for Skill discovery and AGENTS.md.
+
+**YOLO mode**:
+The window setting under which every `shell` Tool request runs without a user decision.
+_Avoid_: auto-approve, auto-approval
