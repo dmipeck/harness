@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -14,7 +16,8 @@ import (
 // It starts /bin/sh -c with one command string, uses workspace as cwd, inherits the host
 // environment, closes stdin, applies an optional timeout, and returns combined output capped at 32 KiB.
 // onChunk receives each newly capped fragment while the process still runs (may be nil).
-// A failure to start the command is returned as an error.
+// A non-zero exit returns shellCommandError carrying the combined output; a failure to
+// start the command returns the start error.
 // Canceling ctx or reaching the timeout stops the command and its process group.
 func runHostShell(ctx context.Context, command, workspace string, timeout time.Duration, onChunk func(string)) (string, error) {
 	cmd := exec.Command("/bin/sh", "-c", command)
@@ -28,10 +31,9 @@ func runHostShell(ctx context.Context, command, workspace string, timeout time.D
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
-		close(done)
+		done <- cmd.Wait()
 	}()
 
 	var timeoutC <-chan time.Time
@@ -42,7 +44,10 @@ func runHostShell(ctx context.Context, command, workspace string, timeout time.D
 	}
 
 	select {
-	case <-done:
+	case waitErr := <-done:
+		if waitErr != nil {
+			return buf.String(), &shellCommandError{WaitErr: waitErr, Output: buf.String()}
+		}
 		return buf.String(), nil
 	case <-ctx.Done():
 		killProcessGroup(cmd)
@@ -53,6 +58,24 @@ func runHostShell(ctx context.Context, command, workspace string, timeout time.D
 		<-done
 		return shellTimedOut, nil
 	}
+}
+
+// shellCommandError records a command that ran and exited non-zero.
+type shellCommandError struct {
+	WaitErr error
+	Output  string
+}
+
+func (e *shellCommandError) Error() string {
+	message := fmt.Sprintf("command failed: %v", e.WaitErr)
+	if output := strings.TrimSpace(e.Output); output != "" {
+		message += ": " + output
+	}
+	return message
+}
+
+func (e *shellCommandError) Unwrap() error {
+	return e.WaitErr
 }
 
 func killProcessGroup(cmd *exec.Cmd) {

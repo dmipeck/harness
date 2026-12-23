@@ -213,6 +213,43 @@ func TestApprovedCommandStreamsOutputChunksBeforeResult(t *testing.T) {
 	}
 }
 
+func TestFailedCommandKeepsErrorResponseAndContinuesTurn(t *testing.T) {
+	command := `printf 'failed-output\n' >&2; exit 2`
+	stream := &fakeToolStream{steps: []fakeToolStep{
+		{command: command},
+		{chunks: []string{"recovered"}},
+	}}
+	var result shellResultEvent
+	pending := make(chan struct{}, 1)
+	handler := newChatService(stream, func(name string, data any) {
+		if name == eventShellRequest {
+			pending <- struct{}{}
+		}
+		if name == eventShellResult {
+			result = data.(shellResultEvent)
+		}
+	})
+
+	done := startAsk(handler, "Run a failing command")
+	waitForShellRequest(t, pending)
+	handler.Approve()
+	waitForAsk(t, done)
+
+	if result.Output != "failed-output\n" {
+		t.Fatalf("shell-result output = %q, want failed-output\\n", result.Output)
+	}
+	if got := toolResultContent(t, stream.requests[1]); !strings.Contains(got, "failed-output") {
+		t.Fatalf("model tool result = %q, want failed-output", got)
+	}
+	traces := handler.liveTranscript()[0].Traces
+	if len(traces) != 1 || traces[0].Command != command || traces[0].Output != "failed-output\n" {
+		t.Fatalf("failed command trace = %#v", traces)
+	}
+	if !strings.Contains(traces[0].Error, "exit status 2") {
+		t.Fatalf("failed command Error = %q, want exit status 2", traces[0].Error)
+	}
+}
+
 func TestRejectDoesNotRunCommandAndContinuesTurn(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	stream := &fakeToolStream{steps: []fakeToolStep{
