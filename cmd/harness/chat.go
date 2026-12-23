@@ -84,9 +84,11 @@ type providerErrorEvent struct {
 }
 
 // shellRequestEvent is the pending command the window shows before it runs.
+// YOLO marks a request that runs without a decision because YOLO mode is on.
 type shellRequestEvent struct {
 	SessionID string `json:"sessionId"`
 	Command   string `json:"command"`
+	YOLO      bool   `json:"yolo,omitempty"`
 }
 
 // shellChunkEvent is one fragment of host command output while an approved Tool still runs.
@@ -101,6 +103,7 @@ type shellResultEvent struct {
 	SessionID string `json:"sessionId"`
 	Command   string `json:"command"`
 	Approved  bool   `json:"approved"`
+	YOLO      bool   `json:"yolo,omitempty"`
 	Output    string `json:"output"`
 }
 
@@ -115,6 +118,7 @@ type commandDecision int
 const (
 	decisionApprove commandDecision = iota
 	decisionReject
+	decisionYoloApprove
 )
 
 // modelStream is the provider boundary the chat handler reads answer text from.
@@ -146,6 +150,7 @@ type toolTrace struct {
 	ID               string `json:"id,omitempty"`
 	Command          string `json:"command,omitempty"`
 	Approved         bool   `json:"approved,omitempty"`
+	YOLO             bool   `json:"yolo,omitempty"`
 	Output           string `json:"output,omitempty"`
 	Error            string `json:"error,omitempty"`
 	Skill            string `json:"skill,omitempty"`
@@ -159,6 +164,7 @@ type ChatService struct {
 	stream         modelStream
 	emit           func(name string, data any)
 	workspace      string
+	yolo           bool
 	sessionRoot    string
 	sessionID      string
 	sessions       map[string]*sessionEntry
@@ -463,6 +469,34 @@ func (s *ChatService) CancelTurn(turn int) bool {
 	return true
 }
 
+// SetYOLO turns YOLO mode on or off for the window. Turning it on approves a
+// shell Tool request already waiting for a decision; turning it off gates only
+// later requests. YOLO mode lives in memory and starts off on every launch.
+func (s *ChatService) SetYOLO(enabled bool) {
+	s.mu.Lock()
+	s.yolo = enabled
+	var pending chan commandDecision
+	if enabled {
+		if entry := s.sessions[s.sessionID]; entry != nil {
+			pending = entry.pending
+		}
+	}
+	s.mu.Unlock()
+	if pending != nil {
+		select {
+		case pending <- decisionYoloApprove:
+		default:
+		}
+	}
+}
+
+// YOLO reports whether YOLO mode is on for the window.
+func (s *ChatService) YOLO() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.yolo
+}
+
 // Approve runs the open Session's pending shell command and continues the turn.
 func (s *ChatService) Approve() {
 	s.decide(decisionApprove)
@@ -494,24 +528,29 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 	pending := make(chan commandDecision, 1)
 	s.mu.Lock()
 	entry := s.sessions[sessionID]
-	if entry != nil {
+	yolo := s.yolo
+	if entry != nil && !yolo {
 		entry.pending = pending
 		entry.pendingCommand = tool.Command
 	}
 	s.mu.Unlock()
-	s.emit(eventShellRequest, shellRequestEvent{SessionID: sessionID, Command: tool.Command})
+	s.emit(eventShellRequest, shellRequestEvent{SessionID: sessionID, Command: tool.Command, YOLO: yolo})
 
 	var decision commandDecision
-	select {
-	case decision = <-pending:
-	case <-ctx.Done():
-		s.mu.Lock()
-		if entry := s.sessions[sessionID]; entry != nil {
-			entry.pending = nil
-			entry.pendingCommand = ""
+	if yolo {
+		decision = decisionYoloApprove
+	} else {
+		select {
+		case decision = <-pending:
+		case <-ctx.Done():
+			s.mu.Lock()
+			if entry := s.sessions[sessionID]; entry != nil {
+				entry.pending = nil
+				entry.pendingCommand = ""
+			}
+			s.mu.Unlock()
+			return toolTrace{}, false, nil
 		}
-		s.mu.Unlock()
-		return toolTrace{}, false, nil
 	}
 
 	s.mu.Lock()
@@ -535,7 +574,8 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 		Kind:     traceKindShell,
 		ID:       callID,
 		Command:  tool.Command,
-		Approved: decision == decisionApprove,
+		Approved: decision == decisionApprove || decision == decisionYoloApprove,
+		YOLO:     decision == decisionYoloApprove,
 		Output:   shellRejected,
 	}
 	approved := trace.Approved
@@ -591,6 +631,7 @@ func (s *ChatService) awaitShell(ctx context.Context, sessionID string, turn int
 		SessionID: sessionID,
 		Command:   tool.Command,
 		Approved:  approved,
+		YOLO:      trace.YOLO,
 		Output:    trace.Output,
 	})
 	return trace, true, nil

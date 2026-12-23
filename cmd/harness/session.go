@@ -40,6 +40,7 @@ type SessionTraceView struct {
 	Skill            string `json:"skill,omitempty"`
 	Command          string `json:"command,omitempty"`
 	Approved         bool   `json:"approved,omitempty"`
+	YOLO             bool   `json:"yolo,omitempty"`
 	Output           string `json:"output,omitempty"`
 	Error            string `json:"error,omitempty"`
 	ReasoningContent string `json:"reasoningContent,omitempty"`
@@ -379,6 +380,7 @@ func (e *sessionEntry) viewTurns() []SessionTurnView {
 				Skill:            trace.Skill,
 				Command:          trace.Command,
 				Approved:         trace.Approved,
+				YOLO:             trace.YOLO,
 				Output:           trace.Output,
 				Error:            trace.Error,
 				ReasoningContent: trace.ReasoningContent,
