@@ -7,7 +7,7 @@
         pname = "harness-frontend";
         version = "0.1.0";
         src = ../cmd/harness/frontend;
-        npmDepsHash = "sha256-N5BnH+IXAYnbUlFjmm/osls2wLZxBdDq6ARZtiLH9P0=";
+        npmDepsHash = "sha256-B4pCziRR2rLiIjLWIwiVnkJWV+AXpME0e3Icrmg47og=";
         npmBuildScript = "build";
         installPhase = ''
           runHook preInstall

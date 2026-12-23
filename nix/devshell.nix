@@ -47,6 +47,7 @@
           pkgs.webkitgtk_6_0
           pkgs.gh
           pkgs.nodejs
+          pkgs.chromium
         ];
       };
     };

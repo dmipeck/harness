@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "screenshots": "node scripts/capture-screenshots.mjs"
   },
   "dependencies": {
     "@lucide/vue": "^1.94.0",
@@ -28,6 +29,7 @@
     "@vue/test-utils": "^2.6.0",
     "@vue/tsconfig": "^0.9.1",
     "happy-dom": "^21.0.4",
+    "puppeteer-core": "^26.3.0",
     "typescript": "~6.0.3",
     "vite": "^8.4.3",
     "vitest": "^5.1.2",
