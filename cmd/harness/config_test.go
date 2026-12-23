@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -179,6 +182,82 @@ func TestLoadConfigAPIKeyFromEnv(t *testing.T) {
 	}
 	if cfg.APIKey != "env-only-key" {
 		t.Errorf("API key = %q, want env-only-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigAPIKeyFromFile(t *testing.T) {
+	t.Setenv("HARNESS_MODEL_API_KEY", "")
+	keyPath := filepath.Join(t.TempDir(), "deepseek-key")
+	if err := os.WriteFile(keyPath, []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfig(t, "model:\n  api_key_file: "+keyPath+"\n")
+	cfg, err := loadConfig(mustRootCmd(t, "--config", path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKey != "file-key" {
+		t.Errorf("API key = %q, want file-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigEnvAPIKeyOverridesKeyFile(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "deepseek-key")
+	if err := os.WriteFile(keyPath, []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfig(t, "model:\n  api_key_file: "+keyPath+"\n")
+	t.Setenv("HARNESS_MODEL_API_KEY", "env-key")
+	cfg, err := loadConfig(mustRootCmd(t, "--config", path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKey != "env-key" {
+		t.Errorf("API key = %q, want env-key", cfg.APIKey)
+	}
+}
+
+func TestLoadConfigRejectsMissingAPIKeyFile(t *testing.T) {
+	path := writeConfig(t, "model:\n  api_key_file: "+filepath.Join(t.TempDir(), "missing")+"\n")
+	if _, err := loadConfig(mustRootCmd(t, "--config", path)); err == nil {
+		t.Fatal("expected error for missing model.api_key_file")
+	}
+}
+
+func TestLoadConfigRejectsEmptyAPIKeyFile(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "empty-key")
+	if err := os.WriteFile(keyPath, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfig(t, "model:\n  api_key_file: "+keyPath+"\n")
+	if _, err := loadConfig(mustRootCmd(t, "--config", path)); err == nil {
+		t.Fatal("expected error for empty model.api_key_file")
+	}
+}
+
+func TestLoadConfigAPIKeyFileReachesProviderRequest(t *testing.T) {
+	t.Setenv("HARNESS_MODEL_API_KEY", "")
+	keyPath := filepath.Join(t.TempDir(), "deepseek-key")
+	if err := os.WriteFile(keyPath, []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var authHeader string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		writeOpenAIThinkingSSE(w, "", "ok")
+	}))
+	t.Cleanup(server.Close)
+	path := writeConfig(t, "model:\n  base_url: "+server.URL+"/v1\n  name: test-model\n  api_key_file: "+keyPath+"\n")
+	cfg, err := loadConfig(mustRootCmd(t, "--config", path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := newOpenAIStream(cfg.ModelBaseURL, cfg.Model, cfg.APIKey)
+	if _, err := stream.Stream(context.Background(), []chatMessage{{Role: "user", Content: "ping"}}, func(string) error { return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if authHeader != "Bearer file-key" {
+		t.Errorf("Authorization header = %q, want Bearer file-key", authHeader)
 	}
 }
 

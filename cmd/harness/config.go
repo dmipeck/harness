@@ -13,16 +13,19 @@ import (
 )
 
 const (
-	keyConfig         = "config"
-	keyWindowTitle    = "window.title"
-	keyWindowWidth    = "window.width"
-	keyWindowHeight   = "window.height"
-	keyModelBaseURL   = "model.base_url"
-	keyModelName      = "model.name"
-	keyModelAPIKey    = "model.api_key"
-	keyWorkspace      = "workspace"
-	keyCommandTimeout = "command.timeout"
-	keySkillsMaxDepth = "skills.max_depth"
+	keyConfig       = "config"
+	keyWindowTitle  = "window.title"
+	keyWindowWidth  = "window.width"
+	keyWindowHeight = "window.height"
+	keyModelBaseURL = "model.base_url"
+	keyModelName    = "model.name"
+	keyModelAPIKey  = "model.api_key"
+	// A key file lets builds launched outside the nix wrapper (dev builds, go run)
+	// find the same credential as the installed app.
+	keyModelAPIKeyFile = "model.api_key_file"
+	keyWorkspace       = "workspace"
+	keyCommandTimeout  = "command.timeout"
+	keySkillsMaxDepth  = "skills.max_depth"
 
 	defaultWindowTitle    = "Harness"
 	defaultWindowWidth    = 800
@@ -58,7 +61,7 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 	v.SetDefault(keyCommandTimeout, time.Duration(0))
 	v.SetDefault(keySkillsMaxDepth, defaultSkillsMaxDepth)
 
-	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyWorkspace, keyCommandTimeout, keySkillsMaxDepth} {
+	for _, key := range []string{keyWindowTitle, keyWindowWidth, keyWindowHeight, keyModelBaseURL, keyModelName, keyModelAPIKey, keyModelAPIKeyFile, keyWorkspace, keyCommandTimeout, keySkillsMaxDepth} {
 		if err := v.BindEnv(key); err != nil {
 			return appConfig{}, err
 		}
@@ -81,13 +84,28 @@ func loadConfig(cmd *cobra.Command) (appConfig, error) {
 		return appConfig{}, err
 	}
 
+	apiKey := v.GetString(keyModelAPIKey)
+	if apiKey == "" {
+		keyFile := v.GetString(keyModelAPIKeyFile)
+		if keyFile != "" {
+			raw, err := os.ReadFile(keyFile)
+			if err != nil {
+				return appConfig{}, fmt.Errorf("read %s: %w", keyModelAPIKeyFile, err)
+			}
+			apiKey = strings.TrimSpace(string(raw))
+			if apiKey == "" {
+				return appConfig{}, fmt.Errorf("%s %s is empty", keyModelAPIKeyFile, keyFile)
+			}
+		}
+	}
+
 	cfg := appConfig{
 		Title:          v.GetString(keyWindowTitle),
 		Width:          v.GetInt(keyWindowWidth),
 		Height:         v.GetInt(keyWindowHeight),
 		ModelBaseURL:   strings.TrimRight(v.GetString(keyModelBaseURL), "/"),
 		Model:          v.GetString(keyModelName),
-		APIKey:         v.GetString(keyModelAPIKey),
+		APIKey:         apiKey,
 		Workspace:      v.GetString(keyWorkspace),
 		CommandTimeout: v.GetDuration(keyCommandTimeout),
 		SkillsMaxDepth: v.GetInt(keySkillsMaxDepth),
