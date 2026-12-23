@@ -25,12 +25,24 @@ The composer dropdown that lists matching Skills while a Skill command is being 
 **Skill catalog**:
 The list of Skills given to the model in the system prompt so it can activate them during a Turn.
 
+**Subagent**:
+A fresh-context helper the model starts with the `subagent` Tool to run a self-contained task; it works with the same Tools and replies with one final answer.
+_Avoid_: sub-agent, child agent, worker, delegate, task agent
+
+**Subagent session**:
+The saved transcript of one Subagent, kept in its own file beside Session files and referenced by its `subagent` Tool trace; it is never listed as a Session.
+_Avoid_: child session, sub-session, agent log
+
+**Subagent view**:
+The read-only tab in the session window showing one Subagent's full transcript, opened from its `subagent` Tool trace.
+_Avoid_: subagent panel, detail tab, subagent drawer
+
 **Tool**:
-A host capability the model may request during a Turn. The Tools are `shell` and `skill`.
+A host capability the model may request during a Turn. The Tools are `shell`, `skill`, and `subagent`.
 _Avoid_: function, action
 
 **Tool trace**:
-The record of one Tool request on a Turn: for `shell`, the command, whether it was approved, rejected, or approved by YOLO mode, and any capped output; for `skill`, the Skill that was loaded.
+The record of one Tool request on a Turn: for `shell`, the command, whether it was approved, rejected, or approved by YOLO mode, and any capped output; for `skill`, the Skill that was loaded; for `subagent`, the prompt, the final answer, and a reference to the Subagent session.
 _Avoid_: tool call, shell result, command log
 
 **Turn**:
